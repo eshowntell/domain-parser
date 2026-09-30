@@ -317,6 +317,31 @@ def extract_from_live_page(html: str, page_url: str) -> dict:
     }
 
 
+def get_live_dates(html: str) -> tuple[str, str]:
+    """
+    Best-effort (published, modified) as YYYY-MM-DD from a live page, for URLs
+    the REST API didn't cover (sitemap-only, page-builder). Checks Open Graph
+    article:* meta first, then JSON-LD datePublished / dateModified.
+    """
+    soup = BeautifulSoup(html, "lxml")
+
+    def meta(prop):
+        t = soup.find("meta", attrs={"property": prop}) or soup.find("meta", attrs={"name": prop})
+        return (t.get("content") or "")[:10] if t else ""
+
+    pub, mod = meta("article:published_time"), meta("article:modified_time")
+    if not (pub and mod):
+        for s in soup.find_all("script", type="application/ld+json"):
+            txt = s.string or s.get_text() or ""
+            if not pub:
+                m = re.search(r'"datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})', txt)
+                pub = m.group(1) if m else pub
+            if not mod:
+                m = re.search(r'"dateModified"\s*:\s*"(\d{4}-\d{2}-\d{2})', txt)
+                mod = m.group(1) if m else mod
+    return pub, mod
+
+
 def get_live_h1(html: str) -> str:
     """Extract the first <h1> from the full rendered page (theme's H1)."""
     soup = BeautifulSoup(html, "lxml")
@@ -638,6 +663,10 @@ def main():
                     extracted = extract_from_live_page(live_resp.text, url)
                     record.update(extracted)
                     record["h1_live"] = extracted["content_h1"]
+                    if not record.get("date_created") or not record.get("date_modified"):
+                        pub, mod = get_live_dates(live_resp.text)
+                        record["date_created"]  = record.get("date_created")  or pub
+                        record["date_modified"] = record.get("date_modified") or mod
                     scrape_ok += 1
                 else:
                     record["error"] = "scrape_failed"
