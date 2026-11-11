@@ -46,6 +46,8 @@ STEPS = {
                       desc="Crawl old site (REST + sitemap) → data/01_pages.json"),
     "extract":   dict(phase="1·audit", script="2_extract.py", args=[], wp=False,
                       desc="Extract text/images/links/menus → data/02_content.json"),
+    "price-scan":dict(phase="1·audit", script="2b_price_scan.py", args=[], wp=False,
+                      desc="Scan page text for $ / price mentions + length flags → data/02_price_scan.json, output/02_price_scan.csv"),
     "ga4":       dict(phase="1·audit", script="3_ga4_merge.py", args=[], wp=False,
                       desc="Merge GA4 CSVs → data/03_merged.json (pass --lifetime/--ninety, or none to skip)"),
     "similarity":dict(phase="1·audit", script="4_similarity.py", args=[], wp=False,
@@ -136,7 +138,7 @@ STEPS = {
 
 # Guided phase sequences (run in order, pausing at each step).
 SEQUENCES = {
-    "phase1": ["crawl", "extract", "ga4", "similarity", "report", "review-audit"],
+    "phase1": ["crawl", "extract", "price-scan", "ga4", "similarity", "report", "review-audit"],
     "decide": ["group", "review-groups", "prep-blogs", "prep-pages"],
     "media":  ["media-download", "manifest", "run-phoso", "reconcile",
                "reconcile-report", "review-media", "media-upload-dry", "media-upload"],
