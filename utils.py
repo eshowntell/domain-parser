@@ -36,18 +36,48 @@ def setup_logging(name: str):
     return logging.getLogger(name)
 
 
+_auth_rejected = False   # set once the site rejects our credentials (WP_USE_AUTH=auto)
+
+
+def _source_auth():
+    """Credentials for source-site reads, per config.WP_USE_AUTH (off | auto | on).
+    Returns an (user, password) tuple, or None to send no credentials."""
+    mode = getattr(config, "WP_USE_AUTH", "auto")
+    if mode in ("off", "false", "0", "no"):
+        return None
+    if not config.WP_APP_PASSWORD:
+        return None
+    if mode == "auto" and _auth_rejected:
+        return None
+    return AUTH
+
+
 def api_get(endpoint: str, params: dict = None):
-    """Authenticated WP REST API GET with retry logic. Returns response or None."""
+    """WP REST API GET with retry logic. Returns response or None.
+
+    Credentials are optional — see config.WP_USE_AUTH. In 'auto' mode a 401/403
+    drops credentials for the rest of the run and retries the request without them.
+    """
+    global _auth_rejected
     url = endpoint if endpoint.startswith("http") else f"{API_BASE}/{endpoint}"
     for attempt in range(config.MAX_RETRIES):
+        auth = _source_auth()
         try:
             time.sleep(config.REQUEST_DELAY)
-            r = requests.get(url, auth=AUTH, params=params,
+            r = requests.get(url, auth=auth, params=params,
                              timeout=config.REQUEST_TIMEOUT, headers=_HEADERS)
             r.raise_for_status()
             return r
         except requests.HTTPError as e:
-            if e.response is not None and e.response.status_code in (400, 401, 403, 404):
+            status = e.response.status_code if e.response is not None else None
+            if (status in (401, 403) and auth is not None
+                    and getattr(config, "WP_USE_AUTH", "auto") == "auto"):
+                _auth_rejected = True
+                log.warning("Site rejected WP credentials (HTTP %s) — continuing without "
+                            "credentials (public content only). Set WP_USE_AUTH=off in .env "
+                            "to silence this.", status)
+                return api_get(endpoint, params)   # one retry, now unauthenticated
+            if status in (400, 401, 403, 404):
                 return None  # don't retry on definitive failures
             _retry_or_raise(e, attempt, url)
         except requests.RequestException as e:

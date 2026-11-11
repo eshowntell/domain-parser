@@ -12,7 +12,7 @@ For each URL it captures:
 import json
 import sys
 import os
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 
 from bs4 import BeautifulSoup
 from tqdm import tqdm
@@ -171,38 +171,96 @@ def crawl_sitemaps() -> set[str]:
     return all_page_urls
 
 
+# ── Link crawl (last resort when there is no REST API and no sitemap) ─────────
+
+CRAWL_MAX_PAGES = 1000
+_SKIP_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".pdf", ".zip",
+             ".css", ".js", ".xml", ".mp4", ".mp3", ".mov", ".doc", ".docx", ".xls",
+             ".xlsx", ".ppt", ".pptx", ".woff", ".woff2", ".ttf")
+_SKIP_PATH = ("/wp-json", "/wp-admin", "/wp-content", "/wp-includes", "/wp-login",
+              "/feed", "/xmlrpc.php")
+
+
+def crawl_links(max_pages: int = CRAWL_MAX_PAGES) -> list[tuple[str, str]]:
+    """Breadth-first crawl of internal <a href> links starting at SITE_URL.
+    Returns [(url, title)]. Only used when REST and sitemaps both come up empty."""
+    host  = urlparse(config.SITE_URL).netloc
+    start = config.SITE_URL.rstrip("/")
+    queue = [start]
+    seen  = {start}
+    found: list[tuple[str, str]] = []
+
+    while queue and len(found) < max_pages:
+        url = queue.pop(0)
+        r = scrape_get(url)
+        if not r or "html" not in r.headers.get("content-type", ""):
+            continue
+        soup = BeautifulSoup(r.text, "lxml")
+        title = (soup.find("h1") or soup.find("title"))
+        found.append((url, title.get_text(strip=True) if title else ""))
+        if len(found) % 25 == 0:
+            log.info(f"  link crawl: {len(found)} pages, {len(queue)} queued")
+        for a in soup.find_all("a", href=True):
+            href = urljoin(url + "/", a["href"].strip())
+            p = urlparse(href)
+            if p.scheme not in ("http", "https") or p.netloc != host:
+                continue
+            clean = f"{p.scheme}://{p.netloc}{p.path}".rstrip("/")
+            low = p.path.lower()
+            if clean in seen or low.endswith(_SKIP_EXT) or any(s in low for s in _SKIP_PATH):
+                continue
+            seen.add(clean)
+            queue.append(clean)
+    return found
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
-    log.info("=" * 65)
-    log.info("STEP 1 — WP REST API crawl + sitemap scan")
-    log.info("=" * 65)
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--scrape-only", action="store_true",
+                    help="Skip the WP REST API entirely: use sitemaps, then a link crawl")
+    args = ap.parse_args()
 
-    # Verify connection
-    r = api_get(f"{config.SITE_URL}/wp-json/")
-    if r is None:
-        log.error("Cannot reach WP REST API. Check config.py credentials.")
-        sys.exit(1)
-    site_info = r.json()
-    log.info(f"Connected to: {site_info.get('name', config.SITE_URL)}")
-    log.info(f"WP namespace: {list(site_info.get('namespaces', []))}")
+    log.info("=" * 65)
+    log.info("STEP 1 — WP REST API crawl + sitemap scan (scrape fallback)")
+    log.info("=" * 65)
+    log.info(f"Source: {config.SITE_URL}   WP_USE_AUTH={config.WP_USE_AUTH}")
 
-    # Discover post types
-    post_types = discover_post_types()
-    log.info(f"Post types: {[pt[0] for pt in post_types]}")
+    # Verify connection — REST is preferred but optional
+    rest_ok = False
+    if not args.scrape_only:
+        r = api_get(f"{config.SITE_URL}/wp-json/")
+        if r is None:
+            log.warning("Cannot reach WP REST API — falling back to scraping "
+                        "(sitemaps, then link crawl). Titles/dates/ids will be blank here; "
+                        "2_extract.py fills what it can from the live pages.")
+        else:
+            rest_ok = True
+            site_info = r.json()
+            log.info(f"Connected to: {site_info.get('name', config.SITE_URL)}")
+            log.info(f"WP namespace: {list(site_info.get('namespaces', []))}")
+    else:
+        log.info("--scrape-only: skipping the WP REST API")
 
     all_items: list[dict] = []
     seen: set[tuple] = set()
 
-    for type_slug, rest_base in tqdm(post_types, desc="Post types"):
-        log.info(f"\nFetching '{type_slug}' (rest_base={rest_base}) …")
-        raw = get_all_of_type(rest_base)
-        for item in raw:
-            key = (item.get("id"), type_slug)
-            if key not in seen:
-                seen.add(key)
-                all_items.append(normalize(item, type_slug))
-        log.info(f"  → {len(raw)} items")
+    if rest_ok:
+        # Discover post types
+        post_types = discover_post_types()
+        log.info(f"Post types: {[pt[0] for pt in post_types]}")
+
+        for type_slug, rest_base in tqdm(post_types, desc="Post types"):
+            log.info(f"\nFetching '{type_slug}' (rest_base={rest_base}) …")
+            raw = get_all_of_type(rest_base)
+            for item in raw:
+                key = (item.get("id"), type_slug)
+                if key not in seen:
+                    seen.add(key)
+                    all_items.append(normalize(item, type_slug))
+            log.info(f"  → {len(raw)} items")
 
     # Sitemap supplement
     log.info("\nScanning sitemaps for any missed URLs …")
@@ -230,6 +288,29 @@ def main():
             })
             extras += 1
     log.info(f"  Added {extras} URLs found only in sitemap")
+
+    # Last resort: no REST items and no sitemap → follow internal links
+    if not all_items:
+        log.warning("No URLs from REST or sitemaps — crawling internal links from the homepage …")
+        for url, title in crawl_links():
+            all_items.append({
+                "wp_id":         None,
+                "url":           url,
+                "title":         title,
+                "type":          "crawled-only",
+                "status":        "public",
+                "date_created":  "",
+                "date_modified": "",
+                "parent_id":     0,
+                "slug":          urlparse(url).path.strip("/").split("/")[-1],
+                "template":      "",
+                "menu_order":    0,
+                "excerpt":       "",
+            })
+        log.info(f"  Link crawl found {len(all_items)} pages")
+        if not all_items:
+            log.error("Nothing found by REST, sitemap or link crawl. Is the site reachable?")
+            sys.exit(1)
 
     # Summary
     log.info(f"\n{'─'*65}")

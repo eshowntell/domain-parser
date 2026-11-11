@@ -49,6 +49,15 @@ SCHEMA_BASE_URL   = "https://www.franketobeyjones.com"
 WP_USERNAME     = "your_admin_username"
 WP_APP_PASSWORD = os.environ.get("WP_APP_PASSWORD", "")
 
+# Whether READS of the source site (1_crawl / 2_extract, via utils.api_get) send
+# the credentials above. Set in .env:  WP_USE_AUTH=off | auto | on
+#   off  - never send credentials (public content only). Safest default for audits.
+#   auto - send them if WP_APP_PASSWORD is set; if the site rejects them (401/403),
+#          log it once and carry on without credentials for the rest of the run.
+#   on   - always send them; a rejection is a hard failure (no fallback).
+# Does NOT affect NEW_WP_* (uploads to the new build site) or OLD_WP_*.
+WP_USE_AUTH = os.environ.get("WP_USE_AUTH", "auto").strip().lower()
+
 # ── Credentials — Phase-2 source (local reference copy, if used) ──
 OLD_WP_USERNAME     = "Erik"
 OLD_WP_APP_PASSWORD = os.environ.get("OLD_WP_APP_PASSWORD", "")
