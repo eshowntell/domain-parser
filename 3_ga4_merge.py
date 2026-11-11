@@ -76,6 +76,26 @@ def _compact_date_str(raw: str) -> str:
         return raw
 
 
+def read_ga_dates(path: str) -> dict:
+    """Pull the '# Start date: / # End date:' comment lines from a GA4 export header.
+    Returns {"ga_start": "M/D/YY", "ga_end": "M/D/YY"} (keys omitted if not found)."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            for line in f:
+                s = line.strip()
+                if not (s == "" or s.startswith("#")):
+                    break
+                low = s.lower()
+                if "start date" in low:
+                    out["ga_start"] = _compact_date_str(s.split(":")[-1])
+                elif "end date" in low:
+                    out["ga_end"] = _compact_date_str(s.split(":")[-1])
+    except (OSError, UnicodeDecodeError):
+        pass
+    return out
+
+
 def load_landing_csv(path: str):
     if not os.path.exists(path):
         log.error(f"CSV not found: {path}")
@@ -284,6 +304,15 @@ def main():
         df_lt = load_ga4_csv(args.lifetime, "lifetime")
         if df_lt is not None:
             merge_ga4(df_lt, "lifetime")
+            # Save the export's date range so 5_report.py can label its columns
+            # (the single-CSV mode above does this too; this mode did not).
+            ga_dates = read_ga_dates(args.lifetime)
+            if ga_dates:
+                meta_path = os.path.join(config.DATA_DIR, "03_ga_meta.json")
+                with open(meta_path, "w", encoding="utf-8") as _f:
+                    json.dump(ga_dates, _f)
+                log.info(f"  GA date range {ga_dates.get('ga_start')} – {ga_dates.get('ga_end')} "
+                         f"saved → {meta_path}")
 
     if args.ninety:
         df_90 = load_ga4_csv(args.ninety, "90d")

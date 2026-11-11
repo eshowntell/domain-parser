@@ -163,6 +163,33 @@ def annotate_blog_scores(pages: list[dict]) -> None:
         p["blog_diag"]      = diag
 
 
+def annotate_pricing(pages: list[dict]) -> None:
+    """
+    Joins data/02_price_scan.json (2b_price_scan.py) onto pages by URL. Adds:
+      price_n        number of price mentions ($ amounts + looser signals)
+      price_living   True if any mention is tagged rent / community_fee / care_level
+      price_tags     comma-separated primary tags found on the page
+      price_matches  every mention (kind, tag, text, context, offsets) for the Price Mentions tab / drawer
+    Silently does nothing if the scan has not been run.
+    """
+    scan = load_json(PRICE_SCAN, fallback=None)
+    if not scan:
+        log.warning("  No price scan found - run 2b_price_scan.py to add pricing columns.")
+        return
+    by_url = {r.get("url", "").rstrip("/"): r for r in scan.get("pages", [])}
+    hit = 0
+    for p in pages:
+        r = by_url.get(p.get("url", "").rstrip("/"))
+        if not r:
+            continue
+        p["price_n"]       = r.get("strict_count", 0) + r.get("loose_count", 0)
+        p["price_living"]  = bool(r.get("has_living_cost"))
+        p["price_tags"]    = ", ".join(r.get("tags", []))
+        p["price_matches"] = r.get("matches", [])
+        hit += 1 if p["price_n"] else 0
+    log.info(f"Pages with price mentions: {hit}")
+
+
 def _compact_today() -> str:
     d = _date.today()
     return f"{d.month}/{d.day}/{str(d.year)[2:]}"
@@ -294,6 +321,7 @@ DATA_CONTENT  = os.path.join(config.DATA_DIR, "02_content.json")
 DATA_MENUS    = os.path.join(config.DATA_DIR, "02_menus.json")
 DATA_CLUSTERS = os.path.join(config.DATA_DIR, "04_clusters.json")
 GA_META_FILE  = os.path.join(config.DATA_DIR, "03_ga_meta.json")
+PRICE_SCAN    = os.path.join(config.DATA_DIR, "02_price_scan.json")   # from 2b_price_scan.py (optional)
 
 XL_OUT   = os.path.join(config.OUTPUT_DIR, "ftj_site_audit.xlsx")
 HTML_OUT = os.path.join(config.OUTPUT_DIR, "ftj_site_audit.html")
@@ -401,6 +429,7 @@ def build_inventory_tab(wb: Workbook, pages: list[dict], ga_start: str, ga_end: 
         "Avg Sessions/Day", "Pageviews (90 Days)",
         "Slug", "Template",
         "Blog Views %", "Blog Age %", "Views/Day", "Blog Score", "Blog Grade", "Blog Diagnosis",
+        "Price Mentions", "Living-Cost $", "Price Tags",
     ]
     write_header_row(ws, headers)
 
@@ -434,6 +463,9 @@ def build_inventory_tab(wb: Workbook, pages: list[dict], ga_start: str, ga_end: 
             page.get("blog_score", ""),
             page.get("blog_grade", ""),
             page.get("blog_diag", ""),
+            page.get("price_n", ""),
+            "YES" if page.get("price_living") else "",
+            page.get("price_tags", ""),
         ]
         for c, val in enumerate(row, start=1):
             cell = ws.cell(row=r, column=c, value=val)
@@ -477,6 +509,45 @@ def build_inventory_tab(wb: Workbook, pages: list[dict], ga_start: str, ga_end: 
     auto_width(ws)
     add_table(ws, f"A1:{get_column_letter(len(headers))}{max(2, len(pages)+1)}", "InventoryTable")
     log.info(f"  Tab 'URL Inventory': {len(pages)} rows")
+    return ws
+
+
+# ── TAB: Price Mentions (one row per mention) ──────────────────
+
+def build_price_tab(wb: Workbook, pages: list[dict]):
+    """One row per price mention, with the page's traffic and age beside it so
+    mentions can be filtered by tag / views / blog grade."""
+    ws = wb.create_sheet("Price Mentions")
+    ws.freeze_panes = "A2"
+    headers = ["URL", "Title", "Type", "Status", "Date Created", "Pageviews (Lifetime)", "Views/Day",
+               "Blog Grade", "Words", "Tag", "Matched Text", "Kind", "Context",
+               "Other Tags Nearby", "Past 32K Cutoff", "Past 3K-Word Cutoff"]
+    write_header_row(ws, headers)
+    r = 2
+    for page in pages:
+        for m in page.get("price_matches", []):
+            row = [
+                page.get("url", ""), page.get("title", ""), page.get("type", ""), page.get("status", ""),
+                page.get("date_created", ""), page.get("pageviews_lifetime", 0), page.get("blog_vpd", ""),
+                page.get("blog_grade", ""), page.get("word_count", 0),
+                m.get("tag", ""), m.get("text", ""), m.get("kind", ""), m.get("context", ""),
+                ", ".join(t for t in m.get("all_tags", []) if t != m.get("tag")),
+                "YES" if m.get("past_excel_cutoff") else "",
+                "YES" if m.get("past_rewrite_cutoff") else "",
+            ]
+            for c, val in enumerate(row, start=1):
+                cell = ws.cell(row=r, column=c, value=val)
+                cell.font = BODY_FONT
+                cell.border = THIN_BORDER
+                cell.alignment = Alignment(vertical="top", wrap_text=(c == 13))
+                if c == 1 and val:
+                    cell.font = Font(name="Arial", size=9, color="1155CC")
+            r += 1
+    auto_width(ws)
+    ws.column_dimensions["M"].width = 90
+    if r > 2:
+        add_table(ws, f"A1:{get_column_letter(len(headers))}{r - 1}", "PriceMentionsTable")
+    log.info(f"  Tab 'Price Mentions': {r - 2} rows")
     return ws
 
 
@@ -872,6 +943,12 @@ def build_html(pages, menus, sim_data):
             "engaged":  p.get("engaged_sessions",0),
             "avg_time": round(float(p.get("avg_engagement_time",0) or 0), 1),
             "avg_spd":  _avg_sess_per_day(p.get("sessions_lifetime",0), p.get("date_created","")),
+            "pageviews": p.get("pageviews_lifetime",0),
+            "price_n":  p.get("price_n",0),
+            "price_living": 1 if p.get("price_living") else 0,
+            "price_tags": p.get("price_tags",""),
+            "price_hits": [{"tag":m.get("tag",""),"text":m.get("text",""),"ctx":m.get("context","")[:200]}
+                           for m in p.get("price_matches",[])[:25]],
             "artifact": is_artifact(p),
                 "image_urls":   p.get("image_urls", []),
                 "video_urls":   p.get("video_urls", []),
@@ -1134,6 +1211,8 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
     <option value="real">Real pages only</option>
     <option value="artifact">Artifacts only</option>
   </select>
+  <label style="font-size:11px;white-space:nowrap" title="Combine with any other filter, e.g. Has Price + Kept only">
+    <input type="checkbox" id="kept-only" onchange="filterTable()" /> ⭐ Kept only</label>
   <div class="legend" id="dl">
     <b style="font-size:10px">Modified:</b>
     <span class="leg" style="background:rgba(59,130,246,.5)"></span><span>≤3mo</span>
@@ -1150,6 +1229,8 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
     <button class="qf" id="qf-migrate" onclick="quickFilter('migrate')">✅ Migrate <span id="qfc-migrate"></span></button>
     <button class="qf" id="qf-archive" onclick="quickFilter('archive')">❌ Archive <span id="qfc-archive"></span></button>
     <button class="qf" id="qf-kept" onclick="quickFilter('kept')">⭐ Kept <span id="qfc-kept"></span></button>
+    <button class="qf" id="qf-price" onclick="quickFilter('price')">💲 Has Price <span id="qfc-price"></span></button>
+    <button class="qf" id="qf-living" onclick="quickFilter('living')">🏠 Living-Cost $ <span id="qfc-living"></span></button>
   </span>
   <span id="row-count" style="margin-left:auto;font-size:11px;color:#666"></span>
 </div>
@@ -1165,6 +1246,7 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
   </div>
   <div id="dmeta"></div>
   <div id="dmedia"></div>
+  <div id="dprice" style="padding:0 18px"></div>
   <div id="dnotes"><label>📝 Notes (auto-saved)</label>
     <textarea id="d-note-ta" placeholder="Add notes about this page…" oninput="saveNote(this)"></textarea>
   </div>
@@ -1214,6 +1296,10 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
       <th onclick="sortInv(17)" title="Views per day since publish">Views/Day ↕</th>
       <th onclick="sortInv(18)" title="Percentile rank of Views/Day among posts">Blog Grade ↕</th>
       <th onclick="sortInv(19)">Diagnosis ↕</th>
+      <th onclick="sortInv(20)" title="Lifetime pageviews (GA4)">Pageviews ↕</th>
+      <th onclick="sortInv(21)" title="Price mentions found on the page">$ Mentions ↕</th>
+      <th onclick="sortInv(22)" title="Has rent / community fee / care-level pricing">Living $ ↕</th>
+      <th onclick="sortInv(23)">Price Tags ↕</th>
     </tr></thead>
     <tbody id="inv-body"></tbody>
   </table>
@@ -1351,10 +1437,10 @@ function updateCounts(){
 
 // ── Export / Import ──────────────────────────────────────────
 function exportKept(){
-  const rows=[['URL','Title','Type','Status','Words','Sessions LT','Note']];
+  const rows=[['URL','Title','Type','Status','Words','Sessions LT','Note','Pageviews LT','Price Mentions','Living-Cost $']];
   INV.forEach(r=>{
     const d=D[r.url]||{};
-    if(d.kept || SELECTED.has(r.url)) rows.push([r.url,r.title,r.type,r.status,r.words,r.sess_lt,d.note||'']);
+    if(d.kept || SELECTED.has(r.url)) rows.push([r.url,r.title,r.type,r.status,r.words,r.sess_lt,d.note||'',r.pageviews||0,r.price_n||0,r.price_living?'YES':'']);
   });
   dlCsv(rows,'ftj_keeper_list.csv');
 }
@@ -1444,6 +1530,11 @@ function openDrawer(row, tr){
     mediaHtml = '<span class="dm-none">No media detected for this page</span>';
   }
   document.getElementById('dmedia').innerHTML = mediaHtml;
+  const hits = row.price_hits || [];
+  document.getElementById('dprice').innerHTML = hits.length
+    ? '<div class="dm-label">💲 Price mentions ('+row.price_n+(row.price_n>hits.length?', first '+hits.length+' shown':'')+')</div>'
+      + hits.map(h=>'<div style="font-size:12px;margin:3px 0"><b>'+h.text+'</b> <span style="background:#eef;border-radius:3px;padding:0 4px;font-size:10px">'+h.tag+'</span> <span style="color:#555">…'+h.ctx.replace(/</g,'&lt;')+'…</span></div>').join('')
+    : '';
 
   const ta=document.getElementById('d-note-ta'); ta.dataset.url=row.url; ta.value=(D[row.url]||{}).note||'';
   document.getElementById('dbody').textContent=TEXT[row.url]||'(no text extracted for this page)';
@@ -1489,6 +1580,10 @@ function renderInventory(rows){
       <td>${r.b_vpd!=null?r.b_vpd:'—'}</td>
       <td style="white-space:nowrap;font-weight:bold">${r.b_grade?r.b_grade+' <small style="color:#aaa;font-weight:normal">'+r.b_score+'</small>':'—'}</td>
       <td style="white-space:nowrap;font-size:11px">${r.b_diag||'—'}</td>
+      <td>${fmt(r.pageviews)}</td>
+      <td>${r.price_n||'—'}</td>
+      <td style="text-align:center">${r.price_living?'🏠':''}</td>
+      <td style="white-space:nowrap;font-size:11px">${r.price_tags||''}</td>
     </tr>`;
   }).join('');
   document.getElementById('row-count').textContent=rows.length+' rows';
@@ -1702,12 +1797,15 @@ function filterTable(){
     if(ty) r=r.filter(x=>x.type===ty);
     if(af==='real')     r=r.filter(x=>!x.artifact);
     if(af==='artifact') r=r.filter(x=>x.artifact);
+    if(document.getElementById('kept-only').checked) r=r.filter(x=>(D[x.url]||{}).kept);
     if(QF==='orphan')   { const nu=navUrls(); r=r.filter(x=>!x.artifact&&x.status==='publish'&&!nu.has(x.url.replace(/\/$/,''))); }
     if(QF==='blog')     r=r.filter(x=>x.type==='post');
     if(QF==='notraffic')r=r.filter(x=>x.sess_lt===0&&!x.artifact&&x.status==='publish');
     if(QF==='migrate')  r=r.filter(x=>x.grade==='Migrate');
     if(QF==='archive')  r=r.filter(x=>x.grade==='Archive');
     if(QF==='kept')     r=r.filter(x=>(D[x.url]||{}).kept);
+    if(QF==='price')    r=r.filter(x=>x.price_n>0);
+    if(QF==='living')   r=r.filter(x=>x.price_living);
     if(q) r=r.filter(x=>(x.url+x.title+x.h1+x.type+x.status).toLowerCase().includes(q));
     renderInventory(r);
   } else if(currentPanel==='similar'){
@@ -1741,7 +1839,7 @@ function switchNavTab(p,el){
 }
 function sortInv(col){
   if(sortCol===col) sortAsc=!sortAsc; else{sortCol=col;sortAsc=true;}
-  const keys=[null,null,null,'url','title','type','status','score','created','modified','words','images','sess_lt','engaged','avg_time','b_views','b_age','b_vpd','b_score','b_diag'];
+  const keys=[null,null,null,'url','title','type','status','score','created','modified','words','images','sess_lt','engaged','avg_time','b_views','b_age','b_vpd','b_score','b_diag','pageviews','price_n','price_living','price_tags'];
   INV.sort((a,b)=>{const k=keys[col],av=a[k]??'',bv=b[k]??'';
     return(typeof av==='number'?av-bv:String(av).localeCompare(String(bv)))*(sortAsc?1:-1);});
   filterTable();
@@ -1766,6 +1864,8 @@ function buildStats(){
   document.getElementById('qfc-notraffic').textContent='('+noTraff.length+')';
   document.getElementById('qfc-migrate').textContent='('+migrate.length+')';
   document.getElementById('qfc-archive').textContent='('+archive.length+')';
+  document.getElementById('qfc-price').textContent='('+INV.filter(r=>r.price_n>0).length+')';
+  document.getElementById('qfc-living').textContent='('+INV.filter(r=>r.price_living).length+')';
   document.getElementById('qfc-kept').textContent='('+Object.values(D).filter(d=>d.kept).length+')';
   document.getElementById('tc-inv').textContent=pub.length;
   document.getElementById('tc-sim').textContent=PAIR.length;
@@ -1834,6 +1934,7 @@ def main():
     sim_data = load_json(DATA_CLUSTERS, fallback=None)
 
     annotate_blog_scores(pages)
+    annotate_pricing(pages)
     log.info(f"Blog posts graded: {sum(1 for p in pages if 'blog_score' in p)}")
     log.info(f"Pages: {len(pages)}  |  Menu items: {len(menus)}  |  "
              f"Similarity data: {'yes' if sim_data else 'no'}")
@@ -1846,6 +1947,7 @@ def main():
     build_summary_tab(wb, pages, sim_data)
     ga_start, ga_end = _load_ga_dates()
     build_inventory_tab(wb, pages, ga_start, ga_end)
+    build_price_tab(wb, pages)
     build_content_tab(wb, pages)
     build_migration_tab(wb, pages)
     build_similarity_tab(wb, sim_data)

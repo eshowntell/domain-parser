@@ -45,9 +45,13 @@ its normal name).
 |---|---|---|---|---|---|
 | 1 | `python 1_crawl.py` | Builds full URL inventory via WP REST API + sitemap.xml fallback | live `config.SITE_URL` (WP REST API) | `data/01_pages.json` | archived (output still live dependency) |
 | 2 | `python 2_extract.py` | Pulls body text/H1/images/links per page; REST `content.rendered`, falls back to live-page scrape; also extracts nav/menu structure from homepage | `data/01_pages.json`; live site | `data/02_content.json`, `data/02_menus.json` | archived |
+| 2b | `python 2b_price_scan.py` (`run.py price-scan`) | Scans full page text for `$` amounts and looser price signals, tags each mention (rent / community_fee / care_level / event_class / donation / perk_benefit / other_cost), flags pages over the Excel (32K chars), rewrite-input (3K words) and output (2K words) limits | `data/02_content.json` | `data/02_price_scan.json`, `output/02_price_scan.csv` (per page), `output/02_price_mentions.csv` (per mention) | active (read-only) |
+| 2c | `python 2b_price_scan.py --keepers [csv]` (`run.py price-keepers`) | Same scan, plus a keeper-only worklist with views/age from the GA4 merge. Re-run whenever the keeper CSV (`ftj_keeper_list.csv`, project root) is swapped for a newer one | `ftj_keeper_list.csv`, `data/02_content.json`, `data/03_merged.json` | `output/02_price_keepers.csv` | active (read-only) |
 | 3 | `python 3_ga4_merge.py --lifetime <csv> --ninety <csv>` (or no flags to skip traffic) | Merges GA4 CSV exports (lifetime + 90-day) into the content inventory | `data/02_content.json`; GA4 CSV export(s) | `data/03_merged.json` | archived |
 | 4 | `python 4_similarity.py` | TF-IDF cosine similarity across all page text; flags pairs ≥ `SIMILARITY_THRESHOLD` (0.70); connected-component clustering | `data/03_merged.json` (fallback `data/02_content.json`) | `data/04_clusters.json` | archived |
 | 5 | `python 5_report.py` | Builds the 5-tab audit Excel workbook + standalone searchable HTML dashboard | `data/01_pages.json` … `data/04_clusters.json` | `output/ftj_site_audit.xlsx`, `output/ftj_site_audit.html` | archived |
+
+**GA4 export choice:** use the *Pages and screens → Page path and screen class* export for `3_ga4_merge.py --lifetime`. The *Landing page + query string* export has one row per tracking-tag variant (`?utm_...`, `?story_id=...`), which `3_ga4_merge.py` does not collapse, so most blog traffic would fail to match.
 
 ### Phase 2 — content/media build (6*)
 

@@ -58,6 +58,9 @@ STEPS = {
                       manual="Open output/ftj_site_audit.html. Mark Keep/Dismiss, then export "
                              "ftj_keeper_list.csv (and the 06c decision CSVs). Place them in the "
                              "project root, then continue."),
+    "price-keepers": dict(phase="1·audit", script="2b_price_scan.py", args=["--keepers"], wp=False,
+                      desc="Keeper-only price worklist from ftj_keeper_list.csv (+ views/age) → output/02_price_keepers.csv. "
+                           "Re-run any time you swap in a new keeper CSV"),
 
     # ── Phase 2 — decide what to keep/merge ───────────────────────────
     "group":     dict(phase="2·decide", script="6c_group.py", args=[], wp=False,
@@ -138,7 +141,7 @@ STEPS = {
 
 # Guided phase sequences (run in order, pausing at each step).
 SEQUENCES = {
-    "phase1": ["crawl", "extract", "price-scan", "ga4", "similarity", "report", "review-audit"],
+    "phase1": ["crawl", "extract", "price-scan", "ga4", "similarity", "report", "review-audit", "price-keepers"],
     "decide": ["group", "review-groups", "prep-blogs", "prep-pages"],
     "media":  ["media-download", "manifest", "run-phoso", "reconcile",
                "reconcile-report", "review-media", "media-upload-dry", "media-upload"],
