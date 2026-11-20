@@ -40,6 +40,7 @@ import os
 import re
 import sys
 from collections import Counter
+from collections import defaultdict
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -58,6 +59,12 @@ OUT_JSON = os.path.join(config.DATA_DIR, "02_price_scan.json")
 OUT_CSV  = os.path.join(config.OUTPUT_DIR, "02_price_scan.csv")
 OUT_MENTIONS_CSV = os.path.join(config.OUTPUT_DIR, "02_price_mentions.csv")
 OUT_KEEPERS_CSV  = os.path.join(config.OUTPUT_DIR, "02_price_keepers.csv")
+OUT_EXTENDED_JSON = os.path.join(config.DATA_DIR, "02_extended_caps.json")      # pages needing bigger limits
+OUT_EXTENDED_CSV  = os.path.join(config.OUTPUT_DIR, "02_extended_cap_pages.csv")
+OUT_EXTENDED_KEEPERS_JSON = os.path.join(config.DATA_DIR, "02_extended_caps_keepers.json")   # keeper pages only
+OUT_EXTENDED_KEEPERS_CSV  = os.path.join(config.OUTPUT_DIR, "02_extended_cap_keepers.csv")
+EXTENDED_NOTE = ("LOOKUP ONLY. Consult this by URL for a page that is ALREADY in the pipeline (on the keeper list). "
+                 "Never iterate it to decide what to process: being listed here does not put a page into the pipeline.")
 MERGED_FILE      = os.path.join(config.DATA_DIR, "03_merged.json")   # GA4 traffic (3_ga4_merge.py)
 
 # ── Length thresholds (see docstring) ────────────────────────────────────────
@@ -322,6 +329,83 @@ def write_csv(results: list[dict]):
             ])
 
 
+def write_extended_caps(pages: list[dict], results: list[dict], keeper_urls: set | None = None) -> dict:
+    """List the pages that need a bigger limit than the defaults, so the rewrite steps can
+    consult it (NOT consumed by anything yet - see PIPELINE.md Part 6).
+
+    A page is listed if it is over the rewrite input cap (3,000 words), over the practical
+    output limit (~2,000 words), or has a price mention past the input cutoff.
+    The keeper list decides what is in the pipeline; this list only says how big a limit a page needs
+    IF it is there. It is lookup-only (see EXTENDED_NOTE): consumers must never use it to add pages.
+    With keeper_urls given, a keeper-only copy is also written and every row is marked keeper/not.
+    Suggested values are estimates, not settings:
+      est_output_tokens ~ words x 2.0   (about 1.35 tokens/word plain text, plus Gutenberg markup)
+      strategy: single_call_raise_cap  (<= 8,000 est. tokens - fits an 8K-output provider)
+                chunk_or_manual        (> 8,000 - split by heading, or migrate by hand)
+    """
+    import hashlib
+    text_by_url = {p.get("url", ""): (p.get("body_text") or "") for p in pages}
+    rows = []
+    for r in results:
+        reasons = []
+        if r["word_count"] > REWRITE_WORD_LIMIT:
+            reasons.append("over_3000_word_input_cap")
+        if r["word_count"] > OUTPUT_RISK_WORDS:
+            reasons.append("over_2000_word_output_risk")
+        if r["price_after_rewrite_cutoff"]:
+            reasons.append("price_past_input_cutoff")
+        if not reasons:
+            continue
+        est_tokens = int(r["word_count"] * 2.0)
+        rows.append({
+            "url": r["url"], "title": r["title"], "type": r["type"],
+            "words": r["word_count"], "chars": r["char_count"],
+            "reasons": reasons,
+            "has_price": r["has_price"],
+            "price_mentions_past_cutoff": sum(1 for m in r["matches"] if m["past_rewrite_cutoff"]),
+            "suggested_max_input_words": ((r["word_count"] + 499) // 500) * 500,
+            "est_output_tokens": est_tokens,
+            "suggested_max_tokens": ((est_tokens + 999) // 1000) * 1000 + 500,
+            "strategy": "single_call_raise_cap" if est_tokens <= 8000 else "chunk_or_manual",
+            "text_hash": hashlib.md5(text_by_url.get(r["url"], "").encode("utf-8")).hexdigest()[:10],
+        })
+    by_hash = defaultdict(list)
+    for x in rows:
+        by_hash[x["text_hash"]].append(x["url"])
+    for x in rows:
+        same = [u for u in by_hash[x["text_hash"]] if u != x["url"]]
+        x["identical_text_as"] = same
+    rows.sort(key=lambda x: -x["words"])
+    for x in rows:
+        x["keeper"] = (x["url"].rstrip("/") in keeper_urls) if keeper_urls is not None else None
+
+    def _write(json_path, csv_path, subset, scope):
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump({"_note": EXTENDED_NOTE, "scope": scope, "pages": {x["url"]: x for x in subset}},
+                      f, indent=2, ensure_ascii=False)
+        with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["URL", "Title", "Type", "Keeper?", "Words", "Chars", "Reasons", "Has Price",
+                        "Price Mentions Past Cutoff", "Suggested Max Input Words", "Est Output Tokens",
+                        "Suggested Max Tokens", "Strategy", "Identical Text As"])
+            for x in subset:
+                k = "" if x["keeper"] is None else ("YES" if x["keeper"] else "NO")
+                w.writerow([x["url"], x["title"], x["type"], k, x["words"], x["chars"], ", ".join(x["reasons"]),
+                            "YES" if x["has_price"] else "", x["price_mentions_past_cutoff"] or "",
+                            x["suggested_max_input_words"], x["est_output_tokens"], x["suggested_max_tokens"],
+                            x["strategy"], " | ".join(x["identical_text_as"])])
+
+    _write(OUT_EXTENDED_JSON, OUT_EXTENDED_CSV, rows, "all_pages")
+    keeper_rows = [x for x in rows if x["keeper"]] if keeper_urls is not None else None
+    if keeper_rows is not None:
+        _write(OUT_EXTENDED_KEEPERS_JSON, OUT_EXTENDED_KEEPERS_CSV, keeper_rows, "keepers_only")
+    return {"pages_listed": len(rows),
+            "keeper_pages_listed": (len(keeper_rows) if keeper_rows is not None else None),
+            "single_call_raise_cap": sum(1 for x in rows if x["strategy"] == "single_call_raise_cap"),
+            "chunk_or_manual": sum(1 for x in rows if x["strategy"] == "chunk_or_manual"),
+            "price_past_cutoff": [x["url"] for x in rows if "price_past_input_cutoff" in x["reasons"]]}
+
+
 def load_keeper_urls(path: str) -> set[str]:
     """URLs from column A of a keeper CSV (ftj_keeper_list.csv). Tries UTF-8, then cp1252."""
     rows = []
@@ -434,6 +518,7 @@ def main():
     results = [scan_page(p, args.context) for p in pages]
     summary = build_summary(results)
 
+    keeper_urls = None
     keeper_summary = None
     if args.keepers:
         if not os.path.exists(args.keepers):
@@ -442,6 +527,7 @@ def main():
         keeper_urls = load_keeper_urls(args.keepers)
         keeper_summary = write_keeper_outputs(results, keeper_urls)
         summary["keepers"] = keeper_summary
+    summary["extended_caps"] = write_extended_caps(pages, results, keeper_urls)
 
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump({"summary": summary, "pages": results}, f, indent=2, ensure_ascii=False)
@@ -468,6 +554,15 @@ def main():
         log.info(f"  {t:<14} {c:>5} mentions  |  {s['pages_by_tag'].get(t, 0)} pages")
     log.info(f"Pages with a living-cost tag (rent / community_fee / care_level): "
              f"{s['pages_with_living_cost']}  {s['living_cost_by_type']}")
+    e = summary["extended_caps"]
+    log.info(f"Extended-cap list: {e['pages_listed']} pages "
+             f"({e['single_call_raise_cap']} fit one call with a raised cap, {e['chunk_or_manual']} need chunking/manual)")
+    log.info(f"  price past the 3,000-word cutoff on: {e['price_past_cutoff']}")
+    if e["keeper_pages_listed"] is not None:
+        log.info(f"  of those, on the keeper list: {e['keeper_pages_listed']} "
+                 f"(keeper-only copy: {OUT_EXTENDED_KEEPERS_CSV}). Non-keepers are never re-added; the list is lookup-only.")
+    else:
+        log.info("  (no keeper list given: run with --keepers to mark which of these are in the pipeline)")
     if keeper_summary:
         k = keeper_summary
         log.info(f"\nKEEPERS ({args.keepers}):")

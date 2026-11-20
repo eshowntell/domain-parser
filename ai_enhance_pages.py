@@ -36,7 +36,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(__file__))
 import config
-from rewrite_utils import llm_complete
+from rewrite_utils import llm_complete, count_h1, active_llm
 from utils import setup_logging
 
 log = setup_logging("ai_enhance_pages")
@@ -184,6 +184,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
 
     enhanced = skipped = failed = 0
+    h1_multi, h1_theme_double = [], []   # double-H1 gate
 
     for i, filepath in enumerate(files, 1):
         filename = os.path.basename(filepath)
@@ -246,6 +247,14 @@ def main():
         )
         page["ai_enhanced"]   = True
         page["ai_intro"]      = ai_intro
+        page["ai_enhance_provider"], page["ai_enhance_model"] = active_llm("enhance")
+        n_h1 = count_h1(page["rewritten_content"])
+        page["h1_count_in_content"] = n_h1
+        if n_h1 > 1:
+            log.warning(f"    ⚠ {n_h1} H1 headings in this page's content (enhance adds one; the rewrite should add none)")
+            h1_multi.append(slug)
+        if n_h1 >= 1 and getattr(config, "THEME_RENDERS_TITLE_H1", True):
+            h1_theme_double.append(slug)
         page["word_count_out"] = page.get("word_count_out", 0) + len(ai_intro.split())
 
         with open(out_path, "w", encoding="utf-8") as f:
@@ -256,6 +265,15 @@ def main():
         time.sleep(0.3)  # rate limit buffer
 
     log.info(f"\n  Enhanced: {enhanced}  Skipped: {skipped}  Failed: {failed}")
+    if h1_multi:
+        log.warning(f"\n  ⚠ DOUBLE-H1 GATE: {len(h1_multi)} page(s) have 2+ H1s inside the content itself "
+                    f"(definite problem, independent of theme): {h1_multi[:10]}{' …' if len(h1_multi) > 10 else ''}")
+    if h1_theme_double:
+        log.warning(f"\n  ⚠ DOUBLE-H1 GATE: {len(h1_theme_double)} enhanced page(s) now carry an H1 in the content, and "
+                    f"config.THEME_RENDERS_TITLE_H1 is True (the theme renders the page title as an H1) — those pages "
+                    f"will show TWO H1s.")
+        log.warning("    Decide: demote the AI heading to H2, or set THEME_RENDERS_TITLE_H1 = False if the new theme "
+                    "does not render the title as an h1. Then confirm on a rendered page (view source: exactly one <h1>).")
     log.info(f"  Output → {args.out}")
     log.info("  Done.")
 

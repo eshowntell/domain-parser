@@ -112,3 +112,25 @@ Not in this git repo, but touched heavily. If media work resumes, know that:
 - **Speed knobs**: `FLORENCE_MAX_NEW_TOKENS = 256`; OCR gated to text categories only.
 - **`pyexiv2`** pinned in its `requirements.txt`. Run it via `run_desktop.bat` (venv_desktop has pyexiv2).
 - All backups there are `*.pre-*.bak` next to each edited file.
+
+---
+
+## Added 2026-11-20 — next steps from the pricing / phone / pipeline review
+See `PIPELINE.md` (Parts 5–7) for detail.
+
+- **Built this session:** price scan (`2b`), phone scan (`2d`), keeper-only modes for both, Price Mentions + Phone Numbers tabs and pricing columns in the audit report, extended-cap list (`data/02_extended_caps.json`), optional source-site credentials (`WP_USE_AUTH`), scrape fallback in `1_crawl.py`, GA4 date-range label fix, `PIPELINE.md`.
+- **Next, in order of dependence:**
+  1. Do Gate 1 on the current crawl (keeper list + the five hand-exported CSVs), then `price-keepers` / `phone-keepers`.
+  2. **Phone-number replacement in the rewrite phase (planned):** fill `output/02_phone_numbers.csv` "New Number (edit me)", then add a deterministic old→new substitution after the LLM writes content (all written formats, plus `tel:` hrefs), with a post-check that no old number survives and a review list for numbers marked remove/review.
+  3. **Pricing removal (planned):** rule file (key, URL, what to remove, replacement, where the "for pricing…" line goes) applied after `enhance` for pages and before posting for blogs; stop the rewrite prompts from saying "preserve pricing".
+  4. Wire `data/02_extended_caps.json` into the rewrite steps (per-URL input cap / `max_tokens`); add a stop-reason check so a cut-off reply fails instead of validating.
+  5. Update models/APIs before the next run (keys in `.env`; model names and routing in `config.py`); fix the mislabelled `model` field and the `enhance` Anthropic-key gate.
+  6. Adapt prompts/classes to the third-party theme (`6_rewrite_pages.py`, `rewrite_utils.py`, `6c_prep_pages.py`, `ai_enhance_pages.py`; new theme files into `data/`). Check the two-H1 effect of `enhance`.
+  7. Loud "PHASE2_LIMIT is on" warning in `run.py` (keep the limiter until all stages are verified; short iterative runs are intentional).
+  8. Decide the blog decision authority (cluster review vs `prep-blogs`) once Phase 2a has been re-run.
+
+### Update (later 2026-11-20)
+- **Built:** model reporting (JSONs and logs now name the model/provider that actually ran); double-H1 gate in `ai_enhance_pages.py` and `upload_pages.py` (`config.THEME_RENDERS_TITLE_H1`; confirm in the rendered page); extended-cap list is keeper-aware and lookup-only (`--keepers` writes keeper-only copies); `tel:` links in page bodies are captured (`2_extract.py` records `tel_links`; `2_extract.py --tel-only` backfills an existing `02_content.json`; the phone scan and Phone Numbers tab show them).
+- **To do before the phone scan is complete:** run `python 2_extract.py --tel-only` (about 1 hour of requests) and re-run `phone-scan` + `report`.
+- **Open decision:** wire "keep best" survivors into `update_slugs --redirects` so archived template posts redirect to their surviving post instead of the blog home (see `PIPELINE.md` Part 7).
+- **Still open:** `ai_enhance_pages.py` exits if `ANTHROPIC_API_KEY` is empty even when routed to another provider.

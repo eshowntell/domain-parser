@@ -19,9 +19,9 @@ import json
 import os
 import re
 import sys
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse, urljoin, unquote
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment
 from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -79,6 +79,58 @@ def strip_boilerplate_from_soup(soup: BeautifulSoup) -> None:
             el.decompose()
 
 
+# ── tel: links (their hrefs are lost when links are unwrapped, so capture them first) ──
+
+def _text_nodes_ok(node) -> bool:
+    return not isinstance(node, Comment) and getattr(node.parent, "name", "") not in ("script", "style")
+
+
+def extract_tel_links(soup, ctx_words: int = 10) -> list[dict]:
+    """Every <a href="tel:..."> in this (already body-scoped) soup, with the link text and
+    `ctx_words` words of surrounding text. MUST run before links are unwrapped. Returns
+    [{"href", "number", "text", "before", "after"}]. (Body only: callers pass REST
+    content.rendered or the content element of a live page, never the theme header/footer.)"""
+    out = []
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not href.lower().startswith("tel:"):
+            continue
+        before: list[str] = []
+        for node in a.find_all_previous(string=True, limit=80):
+            if _text_nodes_ok(node):
+                before = node.split() + before
+                if len(before) >= ctx_words:
+                    break
+        after: list[str] = []
+        for node in a.find_all_next(string=True, limit=120):
+            if any(par is a for par in node.parents) or not _text_nodes_ok(node):
+                continue
+            after.extend(node.split())
+            if len(after) >= ctx_words:
+                break
+        out.append({
+            "href":   href,
+            "number": unquote(href[4:]).strip(),
+            "text":   a.get_text(" ", strip=True),
+            "before": " ".join(before[-ctx_words:]),
+            "after":  " ".join(after[:ctx_words]),
+        })
+    return out
+
+
+def _live_work_soup(html: str):
+    """The body-content soup of a live page (same scoping extract_from_live_page uses)."""
+    soup = BeautifulSoup(html, "lxml")
+    for sel in ["header", "footer", "nav", "#wpadminbar", ".admin-bar",
+                "script", "style", "noscript",
+                ".site-header", ".site-footer", ".main-navigation",
+                "#masthead", "#colophon", "#site-navigation"]:
+        for el in soup.select(sel):
+            el.decompose()
+    main = find_content_element(soup)
+    return BeautifulSoup(str(main), "lxml") if main else soup
+
+
 # ── Content extraction ────────────────────────────────────────────────────────
 
 def extract_from_api_content(html: str, page_url: str) -> dict:
@@ -124,6 +176,9 @@ def extract_from_api_content(html: str, page_url: str) -> dict:
             if any(h in candidate for h in ("youtube.com", "youtu.be", "vimeo.com", "wistia.com", "loom.com")):
                 video_urls.append(candidate)
 
+    # tel: links (before anchors are unwrapped below)
+    tel_links = extract_tel_links(soup)
+
     # Links
     internal_links, external_links = [], []
     for a in soup.find_all("a", href=True):
@@ -164,6 +219,7 @@ def extract_from_api_content(html: str, page_url: str) -> dict:
         "external_links":  list(set(external_links)),
         "content_h1":      content_h1,
         "headings":        headings[:30],
+        "tel_links":       tel_links,
         "source":          "api",
     }
 
@@ -264,6 +320,8 @@ def extract_from_live_page(html: str, page_url: str) -> dict:
             if any(h in candidate for h in ("youtube.com", "youtu.be", "vimeo.com", "wistia.com", "loom.com")):
                 video_urls.append(candidate)
 
+    tel_links = extract_tel_links(work_soup)
+
     internal_links, external_links = [], []
     for a in work_soup.find_all("a", href=True):
         href = a["href"].strip()
@@ -313,6 +371,7 @@ def extract_from_live_page(html: str, page_url: str) -> dict:
         "external_links": list(set(external_links)),
         "content_h1":     content_h1,
         "headings":       headings[:30],
+        "tel_links":      tel_links,
         "source":         "scrape",
     }
 
@@ -500,13 +559,76 @@ def fetch_menus_from_api() -> list[dict]:
     return records
 
 
+# ── tel: backfill (adds `tel_links` to an existing 02_content.json without re-extracting) ──
+
+def backfill_tel(limit: int = 0, force: bool = False):
+    """Re-fetch each public page (REST content first, else the live page) and record only its
+    tel: links in the existing 02_content.json. Resumable: records that already have `tel_links`
+    are skipped unless --force. Costs 1-2 requests per page."""
+    if not os.path.exists(OUT_FILE):
+        log.error(f"{OUT_FILE} not found. Run 2_extract.py first.")
+        sys.exit(1)
+    with open(OUT_FILE, encoding="utf-8") as f:
+        records = json.load(f)
+    meta = {}
+    if os.path.exists(IN_FILE):
+        with open(IN_FILE, encoding="utf-8") as f:
+            meta = {p["url"]: p for p in json.load(f)}
+
+    todo = [r for r in records
+            if r.get("status") in ("publish", "public", "") and (force or "tel_links" not in r)
+            and r.get("word_count", 0) > 0]
+    if limit:
+        todo = todo[:limit]
+    log.info(f"tel: backfill — {len(todo)} pages to fetch (of {len(records)} records)")
+
+    type_to_rest = {"page": "pages", "post": "posts"}
+    done = 0
+
+    def save():
+        with open(OUT_FILE, "w", encoding="utf-8") as f:
+            json.dump(records, f, indent=2, ensure_ascii=False)
+
+    for rec in tqdm(todo, desc="tel backfill", unit="pg"):
+        m = meta.get(rec["url"], {})
+        wp_id, rest_base = m.get("wp_id"), type_to_rest.get(rec.get("type"))
+        tel = None
+        if wp_id and rest_base:
+            r = api_get(f"{rest_base}/{wp_id}")
+            if r:
+                html = r.json().get("content", {}).get("rendered", "")
+                if html and len(html.strip()) > 50:
+                    tel = extract_tel_links(BeautifulSoup(html, "lxml"))
+        if tel is None:
+            resp = scrape_get(rec["url"])
+            if resp:
+                tel = extract_tel_links(_live_work_soup(resp.text))
+        if tel is None:
+            continue                       # leave unset so a later run retries it
+        rec["tel_links"] = tel
+        done += 1
+        if done % 50 == 0:
+            save()
+    save()
+    with_tel = sum(1 for r in records if r.get("tel_links"))
+    log.info(f"tel: backfill done — {done} pages updated; {with_tel} pages have at least one tel: link")
+
+
 # ── Main ────────────────────────────────────────────────────────────────────
 def main():
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--force", action="store_true",
                         help="Re-extract all pages, ignoring cached results")
+    parser.add_argument("--tel-only", action="store_true",
+                        help="Only add tel: link data to the existing 02_content.json (re-fetches pages; "
+                             "resumable; with --force re-does pages that already have it)")
+    parser.add_argument("--limit", type=int, default=0, help="With --tel-only: stop after N pages (testing)")
     args = parser.parse_args()
+
+    if args.tel_only:
+        backfill_tel(args.limit, args.force)
+        return
 
     log.info("=" * 65)
     log.info("STEP 2 — Content extraction")
@@ -603,6 +725,7 @@ def main():
             "video_urls":    [],          # ← new
             "internal_links": [],
             "external_links": [],
+            "tel_links":     [],
             "headings":      [],
             "source":        "none",
             "error":         "",

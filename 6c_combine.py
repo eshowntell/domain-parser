@@ -49,6 +49,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config
 from utils import setup_logging
 from rewrite_utils import (
+    active_llm, active_model_label,
     call_anthropic, extract_content_from_html, fetch_page_html,
     source_url_for, slug_from_url, validate_content, map_image,
     format_image_lines, core_block_reference,
@@ -376,7 +377,7 @@ def combine_group(group: dict, page_by_url: dict, media_map: dict,
         log.info(f"  Fetched fresh content for {len(live)}/{len(members)} members")
 
     prompt, images_used = build_combine_prompt(group, members, live, media_map)
-    log.info(f"  Calling {config.ANTHROPIC_MODEL} (max_tokens={COMBINE_MAX_TOKENS}) …")
+    log.info(f"  Calling {active_model_label()} (max_tokens={COMBINE_MAX_TOKENS}) …")
     rewritten, _ = call_anthropic(
         COMBINE_SYSTEM, prompt,
         max_tokens=COMBINE_MAX_TOKENS,
@@ -414,7 +415,8 @@ def combine_group(group: dict, page_by_url: dict, media_map: dict,
         "post_id":          None,
         "new_url":          None,
         "posted_at":        None,
-        "model":            config.ANTHROPIC_MODEL,
+        "model":            active_llm()[1],
+        "provider":           active_llm()[0],
         "timestamp":        datetime.utcnow().isoformat() + "Z",
         "word_count_out":   len(rewritten.split()),
     }

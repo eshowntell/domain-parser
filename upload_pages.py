@@ -31,6 +31,7 @@ import requests
 sys.path.insert(0, os.path.dirname(__file__))
 import config
 from utils import setup_logging
+from rewrite_utils import count_h1
 
 log = setup_logging("upload_pages")
 
@@ -219,6 +220,7 @@ def main():
         sys.exit(0)
 
     ok = failed = skipped = 0
+    h1_multi, h1_theme_double = [], []   # double-H1 gate
 
     for i, page in enumerate(pages, 1):
         slug  = page.get("new_slug", "?")
@@ -233,6 +235,14 @@ def main():
             log.warning("    No content — skipping")
             skipped += 1
             continue
+
+        # Double-H1 gate (content-level; the rendered page is the final judge)
+        n_h1 = count_h1(page.get("rewritten_content", ""))
+        if n_h1 > 1:
+            log.warning(f"    ⚠ {n_h1} H1 headings in the content — expected at most 1")
+            h1_multi.append(slug)
+        elif n_h1 == 1 and getattr(config, "THEME_RENDERS_TITLE_H1", True):
+            h1_theme_double.append(slug)
 
         parent_id = find_parent_id(page, dry_run)
         post_id   = post_page(page, parent_id, args.status, dry_run)
@@ -257,6 +267,13 @@ def main():
 
     log.info(f"\n{'='*65}")
     log.info(f"  Uploaded: {ok}  Failed: {failed}  Skipped: {skipped}")
+    if h1_multi:
+        log.warning(f"  ⚠ DOUBLE-H1 GATE: {len(h1_multi)} page(s) have 2+ H1s in their content: {h1_multi[:10]}")
+    if h1_theme_double:
+        log.warning(f"  ⚠ DOUBLE-H1 GATE: {len(h1_theme_double)} page(s) have an H1 in the content and "
+                    f"config.THEME_RENDERS_TITLE_H1 is True — the theme's title H1 makes TWO H1s on each.")
+    if h1_multi or h1_theme_double:
+        log.warning("  Reminder: after the pages are live (or previewable), view source on a few and confirm exactly one <h1>.")
     if dry_run:
         log.info("  Dry-run complete — run with --post when ready.")
     log.info("=" * 65)

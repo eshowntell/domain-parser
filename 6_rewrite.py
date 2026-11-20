@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config
 from utils import setup_logging
 from rewrite_utils import (
+    active_llm, active_model_label,
     call_anthropic, extract_content_from_html, fetch_page_html,
     source_url_for, slug_from_url, validate_content, map_image,
     format_image_lines, core_block_reference,
@@ -331,7 +332,7 @@ def main():
     log.info("=" * 65)
     log.info(f"  Source:   {source_base}")
     log.info(f"  New site: {config.NEW_SITE_URL}")
-    log.info(f"  Model:    {config.ANTHROPIC_MODEL}")
+    log.info(f"  Model:    {active_model_label()}")
     log.info(f"  Dry run:  {dry_run}  (pass --post to write to new site)")
     log.info(f"  Limit:    {args.limit or 'none'}")
 
@@ -419,7 +420,7 @@ def main():
 
         # 2. Build prompt and call API
         prompt = build_prompt(page, live_content, media_map)
-        log.info(f"  Calling {config.ANTHROPIC_MODEL} …")
+        log.info(f"  Calling {active_model_label()} …")
         rewritten, suggested_slug = call_anthropic(SYSTEM_PROMPT, prompt)
 
         if not rewritten:
@@ -446,7 +447,8 @@ def main():
             "fetch_url":         fetch_url,
             "post_id":           None,
             "posted_at":         None,
-            "model":             config.ANTHROPIC_MODEL,
+            "model":             active_llm()[1],
+            "provider":            active_llm()[0],
             "timestamp":         datetime.utcnow().isoformat() + "Z",
             "word_count_in":     len((live_content or {}).get("body_text","").split()),
             "word_count_out":    len(rewritten.split()),

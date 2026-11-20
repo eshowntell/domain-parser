@@ -342,6 +342,33 @@ def validate_content(html: str) -> tuple[bool, str]:
 #  LLM CALL  (routes to Anthropic or a local Ollama server, per-task)
 # ══════════════════════════════════════════════════════════════════════════════
 
+def active_llm(task: str = "rewrite") -> tuple[str, str]:
+    """(provider, model) that llm_complete() will actually call for this task.
+    Use this for logs and saved JSON so they name the model that wrote the content."""
+    provider = config.LLM_TASKS.get(task, "anthropic")
+    if provider == "ollama":
+        model = config.OLLAMA_MODEL
+    elif provider in getattr(config, "OPENAI_PROVIDERS", {}):
+        model = config.OPENAI_PROVIDERS[provider]["model"]
+    else:
+        model = config.ANTHROPIC_MODEL
+    return provider, model
+
+
+def active_model_label(task: str = "rewrite") -> str:
+    """'provider/model' string for log lines, e.g. 'deepseek/deepseek-chat'."""
+    provider, model = active_llm(task)
+    return f"{provider}/{model}"
+
+
+_H1_RE = re.compile(r"<h1\b", re.IGNORECASE)
+
+
+def count_h1(html: str) -> int:
+    """Number of <h1> headings in a block of page content (Gutenberg heading blocks render as <h1>)."""
+    return len(_H1_RE.findall(html or ""))
+
+
 def llm_complete(
     system: str,
     prompt: str,

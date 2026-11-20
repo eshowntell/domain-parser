@@ -58,6 +58,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config
 from utils import setup_logging, scrape_get
 from rewrite_utils import (
+    active_llm, active_model_label,
     call_anthropic, validate_content, slug_from_url,
     core_block_reference, BLOCK_TEMPLATES,
 )
@@ -695,7 +696,7 @@ def main():
 
         # 4. Generate page via Claude
         prompt = build_prompt(entry, extracted, image_entries)
-        log.info(f"  Calling {config.ANTHROPIC_MODEL} …")
+        log.info(f"  Calling {active_model_label()} …")
         rewritten, suggested_slug = call_anthropic(SYSTEM_PROMPT, prompt)
 
         if not rewritten:
@@ -734,7 +735,8 @@ def main():
             "pdf_wp_url":        pdf_media.get("url", ""),
             "post_id":           None,
             "posted_at":         None,
-            "model":             config.ANTHROPIC_MODEL,
+            "model":             active_llm()[1],
+            "provider":            active_llm()[0],
             "timestamp":         datetime.utcnow().isoformat() + "Z",
         }
 

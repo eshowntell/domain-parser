@@ -41,6 +41,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config
 from utils import setup_logging
 from rewrite_utils import (
+    active_llm, active_model_label,
     call_anthropic, fetch_page_html, validate_content,
     format_image_lines, core_block_reference, extended_block_reference,
     extract_content_from_html as _extract_content,
@@ -501,7 +502,8 @@ def main():
             "parent_id":         parent_id,
             "post_id":           None,
             "posted_at":         None,
-            "model":             config.ANTHROPIC_MODEL,
+            "model":             active_llm()[1],
+            "provider":            active_llm()[0],
             "timestamp":         datetime.utcnow().isoformat() + "Z",
             "word_count_out":    len(rewritten.split()),
             "ai_slug":           suggested_slug,

@@ -190,6 +190,29 @@ def annotate_pricing(pages: list[dict]) -> None:
     log.info(f"Pages with price mentions: {hit}")
 
 
+def annotate_phones(pages: list[dict]) -> None:
+    """
+    Joins data/02_phone_scan.json (2d_phone_scan.py) onto pages by URL. Adds:
+      phone_n        number of phone-number mentions in the page body (header/footer already stripped)
+      phone_matches  every mention (raw, normalized, kind, +-10-word context) for the Phone Numbers tab
+    Silently does nothing if the scan has not been run.
+    """
+    scan = load_json(PHONE_SCAN, fallback=None)
+    if not scan:
+        log.warning("  No phone scan found - run 2d_phone_scan.py to add the Phone Numbers tab.")
+        return
+    by_url = {r.get("url", "").rstrip("/"): r for r in scan.get("pages", [])}
+    hit = 0
+    for p in pages:
+        r = by_url.get(p.get("url", "").rstrip("/"))
+        if not r:
+            continue
+        p["phone_n"] = r.get("phone_count", 0)
+        p["phone_matches"] = r.get("matches", [])
+        hit += 1 if p["phone_n"] else 0
+    log.info(f"Pages with phone numbers: {hit}")
+
+
 def _compact_today() -> str:
     d = _date.today()
     return f"{d.month}/{d.day}/{str(d.year)[2:]}"
@@ -322,6 +345,7 @@ DATA_MENUS    = os.path.join(config.DATA_DIR, "02_menus.json")
 DATA_CLUSTERS = os.path.join(config.DATA_DIR, "04_clusters.json")
 GA_META_FILE  = os.path.join(config.DATA_DIR, "03_ga_meta.json")
 PRICE_SCAN    = os.path.join(config.DATA_DIR, "02_price_scan.json")   # from 2b_price_scan.py (optional)
+PHONE_SCAN    = os.path.join(config.DATA_DIR, "02_phone_scan.json")   # from 2d_phone_scan.py (optional)
 
 XL_OUT   = os.path.join(config.OUTPUT_DIR, "ftj_site_audit.xlsx")
 HTML_OUT = os.path.join(config.OUTPUT_DIR, "ftj_site_audit.html")
@@ -429,7 +453,7 @@ def build_inventory_tab(wb: Workbook, pages: list[dict], ga_start: str, ga_end: 
         "Avg Sessions/Day", "Pageviews (90 Days)",
         "Slug", "Template",
         "Blog Views %", "Blog Age %", "Views/Day", "Blog Score", "Blog Grade", "Blog Diagnosis",
-        "Price Mentions", "Living-Cost $", "Price Tags",
+        "Price Mentions", "Living-Cost $", "Price Tags", "Phone Numbers",
     ]
     write_header_row(ws, headers)
 
@@ -466,6 +490,7 @@ def build_inventory_tab(wb: Workbook, pages: list[dict], ga_start: str, ga_end: 
             page.get("price_n", ""),
             "YES" if page.get("price_living") else "",
             page.get("price_tags", ""),
+            page.get("phone_n", ""),
         ]
         for c, val in enumerate(row, start=1):
             cell = ws.cell(row=r, column=c, value=val)
@@ -548,6 +573,42 @@ def build_price_tab(wb: Workbook, pages: list[dict]):
     if r > 2:
         add_table(ws, f"A1:{get_column_letter(len(headers))}{r - 1}", "PriceMentionsTable")
     log.info(f"  Tab 'Price Mentions': {r - 2} rows")
+    return ws
+
+
+# ── TAB: Phone Numbers (one row per mention) ───────────────────
+
+def build_phone_tab(wb: Workbook, pages: list[dict]):
+    """One row per phone number found in page body text (header/footer excluded by
+    extraction), with 10 words of context either side, for cleanup / replacement."""
+    ws = wb.create_sheet("Phone Numbers")
+    ws.freeze_panes = "A2"
+    headers = ["URL", "Title", "Type", "Status", "Pageviews (Lifetime)", "Number (As Written)",
+               "Normalized", "Context (10 Words Either Side)", "Kind", "Times This Number Is On Page",
+               "Is tel: Link", "Link Text (tel: links)"]
+    write_header_row(ws, headers)
+    r = 2
+    for page in pages:
+        for m in page.get("phone_matches", []):
+            row = [
+                page.get("url", ""), page.get("title", ""), page.get("type", ""), page.get("status", ""),
+                page.get("pageviews_lifetime", 0), m.get("raw", ""), m.get("normalized", ""),
+                m.get("context", ""), m.get("kind", ""), m.get("times_on_page", ""),
+                "YES" if m.get("tel_link") else "", m.get("link_text", ""),
+            ]
+            for c, val in enumerate(row, start=1):
+                cell = ws.cell(row=r, column=c, value=val)
+                cell.font = BODY_FONT
+                cell.border = THIN_BORDER
+                cell.alignment = Alignment(vertical="top", wrap_text=(c == 8))
+                if c == 1 and val:
+                    cell.font = Font(name="Arial", size=9, color="1155CC")
+            r += 1
+    auto_width(ws)
+    ws.column_dimensions["H"].width = 90
+    if r > 2:
+        add_table(ws, f"A1:{get_column_letter(len(headers))}{r - 1}", "PhoneNumbersTable")
+    log.info(f"  Tab 'Phone Numbers': {r - 2} rows")
     return ws
 
 
@@ -1935,6 +1996,7 @@ def main():
 
     annotate_blog_scores(pages)
     annotate_pricing(pages)
+    annotate_phones(pages)
     log.info(f"Blog posts graded: {sum(1 for p in pages if 'blog_score' in p)}")
     log.info(f"Pages: {len(pages)}  |  Menu items: {len(menus)}  |  "
              f"Similarity data: {'yes' if sim_data else 'no'}")
@@ -1948,6 +2010,7 @@ def main():
     ga_start, ga_end = _load_ga_dates()
     build_inventory_tab(wb, pages, ga_start, ga_end)
     build_price_tab(wb, pages)
+    build_phone_tab(wb, pages)
     build_content_tab(wb, pages)
     build_migration_tab(wb, pages)
     build_similarity_tab(wb, sim_data)

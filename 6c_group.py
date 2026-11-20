@@ -54,7 +54,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(__file__))
 import config
-from rewrite_utils import llm_complete
+from rewrite_utils import llm_complete, active_model_label
 from utils import setup_logging
 
 log = setup_logging("6c_group")
@@ -393,7 +393,7 @@ def classify_cluster(cluster: dict, force: bool) -> dict | None:
 def run_classification(clusters: list[dict], force: bool, limit: int):
     os.makedirs(CLUSTER_CACHE, exist_ok=True)
     todo = clusters[:limit] if limit else clusters
-    log.info(f"  Classifying {len(todo)} cluster(s) via {config.ANTHROPIC_MODEL} …")
+    log.info(f"  Classifying {len(todo)} cluster(s) via {active_model_label('classify')} …")
     for c in tqdm(todo, desc="Classify", unit="clust"):
         rec = classify_cluster(c, force)
         if rec:

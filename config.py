@@ -162,6 +162,12 @@ PHASE2_GRADES      = ["Migrate", "Improve", "Review"]
 PHASE2_SKIP_DONE   = True     # True = skip pages that already have a rewrite JSON
 PHASE2_POST_STATUS = "draft"  # status when posting to new site: "draft" or "publish"
 
+# Does the WordPress theme render the page TITLE as an <h1>? (Almost all do.) Used only by the
+# double-H1 check in ai_enhance_pages.py / upload_pages.py: ai_enhance adds its own H1 question to the
+# page content, so with a title-H1 theme every enhanced page has TWO H1s. This is an assumption:
+# confirm against the new third-party theme, then set False if it does not render the title as an h1.
+THEME_RENDERS_TITLE_H1 = True
+
 # ── Blog Categories ───────────────────────────────────────────
 CATEGORY_MAP = {
     "Apartments & Expansion":    2,
