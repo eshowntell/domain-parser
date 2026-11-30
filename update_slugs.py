@@ -71,6 +71,7 @@ import os
 import re
 import sys
 from datetime import datetime
+from urllib.parse import urlparse
 
 import requests
 
@@ -127,6 +128,38 @@ def _new_url(new_slug: str, post_type: str = "page") -> str:
     if post_type == "page":
         return f"{BASE}/{new_slug}/"
     return f"{BASE}/blog/{new_slug}/"
+
+
+def _public_host(url: str) -> str:
+    return urlparse(url or "").netloc.lower().removeprefix("www.")
+
+
+# Same public domain on both sides? Blank / undecided new domain counts as different (keeps every redirect).
+_SAME_DOMAIN = bool(_public_host(getattr(config, "OLD_SITE_PUBLIC_URL", ""))
+                    and _public_host(getattr(config, "OLD_SITE_PUBLIC_URL", "")) == _public_host(getattr(config, "NEW_SITE_PUBLIC_URL", "")))
+
+
+def _posted_slugs(dirs: list) -> dict:
+    """{normalised old URL: slug actually posted}, read from the rewrite result files.
+    The first folder in `dirs` that holds a file for a URL wins (pass the most-final folder first).
+    The decisions files hold only the slug that was SUGGESTED; the rewrite step lets the model
+    shorten it, so the result file's new_slug is what really exists on the new site."""
+    out = {}
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(d, fn), encoding="utf-8") as f:
+                    rec = json.load(f)
+            except Exception:
+                continue
+            u, s = (rec.get("url") or "").strip().rstrip("/").lower(), (rec.get("new_slug") or "").strip()
+            if u and s and u not in out:
+                out[u] = s
+    return out
 
 
 def _old_url(url: str) -> str:
@@ -341,12 +374,29 @@ def cmd_redirects():
     pages_data = _load_json(SRC_PAGES)
     pages_list = pages_data.get("pages", pages_data) if isinstance(pages_data, dict) else pages_data
     page_count = 0
+    posted_pages = _posted_slugs([os.path.join(config.DATA_DIR, d) for d in ("06_pages_schema", "06_pages_ai", "06_pages")])
+    differ_pages = []
     for entry in pages_list:
         old  = _old_url(entry.get("url") or "")
         slug = (entry.get("new_slug") or "").strip()
+        tp   = (entry.get("target_path") or "").strip().rstrip("/")   # stamped by 6c_stamp_targets.py
+        if tp:                                   # the target path pins both the slug and the full URL
+            slug = tp.split("/")[-1]
+        else:                                    # no target path: use the slug the rewrite step really posted
+            posted = posted_pages.get(old.rstrip("/").lower())
+            if posted and posted != slug:
+                differ_pages.append((old, slug, posted))
+                slug = posted
         if not old or not slug:
             continue
-        rows.append({"old_url": old, "new_url": _new_url(slug, "page"),
+        if tp:
+            new_path = tp
+        else:                                    # no target path: the page is built under its source parents with the posted slug
+            new_path = urlparse(old).path.rstrip("/").rsplit("/", 1)[0] + "/" + slug
+        new_url = f"{BASE}{new_path}/"
+        if _SAME_DOMAIN and urlparse(old).path.rstrip("/").lower() == new_path.rstrip("/").lower():
+            continue                              # same public domain AND same path: a redirect would loop
+        rows.append({"old_url": old, "new_url": new_url,
                      "new_slug": slug, "type": "page", "note": ""})
         page_count += 1
     log.info(f"  Pages: {page_count} redirects")
@@ -375,15 +425,29 @@ def cmd_redirects():
     solos_data = _load_json(SRC_SOLOS)
     solos_list = solos_data if isinstance(solos_data, list) else solos_data.get("posts", [])
     solo_count = 0
+    posted_solos = _posted_slugs([os.path.join(config.DATA_DIR, "06_rewrite")])
+    differ_solos = []
     for entry in solos_list:
         old  = _old_url(entry.get("url") or "")
         slug = (entry.get("new_slug") or "").strip()
+        posted = posted_solos.get(old.rstrip("/").lower())
+        if posted and posted != slug:
+            differ_solos.append((old, slug, posted))
+            slug = posted
         if not old or not slug:
             continue
         rows.append({"old_url": old, "new_url": _new_url(slug, "post"),
                      "new_slug": slug, "type": "blog-solo", "note": ""})
         solo_count += 1
     log.info(f"  Solo blogs: {solo_count} redirects")
+    for label, diffs in (("pages", differ_pages), ("solo blogs", differ_solos)):
+        if diffs:
+            log.info(f"  {len(diffs)} {label}: the posted slug differs from the decisions file (the model shortened it); "
+                     f"the redirect map uses the posted slug:")
+            for o, was, now in diffs[:25]:
+                log.info(f"      {was}  ->  {now}   ({o})")
+            if len(diffs) > 25:
+                log.info(f"      ... and {len(diffs) - 25} more")
 
     # ── Write CSV ──────────────────────────────────────────────────────────────
     os.makedirs(config.OUTPUT_DIR, exist_ok=True)

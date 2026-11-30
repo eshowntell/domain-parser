@@ -205,13 +205,14 @@ def get_or_create_parent(slug: str, title: str, grandparent_id: int = 0) -> int:
         return 0
 
 
-def ensure_parent_chain(url: str, dry_run: bool) -> int:
+def ensure_parent_chain(url: str, dry_run: bool, target_path: str = "") -> int:
     """
     Walk the full URL path and ensure every intermediate page exists.
     Returns the direct parent ID for the given URL.
     Returns 0 if root-level or dry-run.
     """
-    parts = urlparse(url).path.strip("/").split("/")
+    # target_path (from 6c_stamp_targets.py) = where the page will live; blank = same path as the source URL
+    parts = (target_path or urlparse(url).path).strip("/").split("/")
     if len(parts) <= 1:
         return 0  # root-level page, no parent needed
     if dry_run:
@@ -439,7 +440,7 @@ def main():
             log.info(f"  Skipping {skipped} already-written pages (--force to redo)")
 
     # ── CRITICAL: sort shallowest first so parents post before children ──
-    todo.sort(key=lambda p: path_depth(p.get("url", "")))
+    todo.sort(key=lambda p: path_depth(p.get("target_path") or p.get("url", "")))
 
     if args.limit and args.limit > 0:
         todo = todo[:args.limit]
@@ -477,7 +478,7 @@ def main():
                 log.warning(f"  Could not fetch {url} — content will be sparse")
 
         # Ensure parent chain exists on WP before posting this page
-        parent_id = ensure_parent_chain(url, dry_run)
+        parent_id = ensure_parent_chain(url, dry_run, page.get("target_path", ""))
 
         prompt    = build_prompt(page, media_map)
         rewritten, suggested_slug = call_anthropic(system_prompt, prompt)
@@ -488,6 +489,8 @@ def main():
             continue
 
         new_slug = suggested_slug or fallback_slug
+        if page.get("target_path"):          # a set target path pins the slug: its last segment
+            new_slug = page["target_path"].strip("/").split("/")[-1]
         page["new_slug"] = new_slug
         log.info(f"  → /{new_slug}  (parent_id={parent_id})  ({len(rewritten.split())} words)")
 
@@ -500,6 +503,7 @@ def main():
             "rewritten_content": rewritten,
             "image_urls":        page.get("image_urls", []),
             "parent_id":         parent_id,
+            "target_path":       page.get("target_path", ""),
             "post_id":           None,
             "posted_at":         None,
             "model":             active_llm()[1],

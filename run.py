@@ -49,7 +49,9 @@ STEPS = {
     "price-scan":dict(phase="1·audit", script="2b_price_scan.py", args=[], wp=False,
                       desc="Scan page text for $ / price mentions + length flags → data/02_price_scan.json, output/02_price_scan.csv"),
     "phone-scan":dict(phase="1·audit", script="2d_phone_scan.py", args=[], wp=False,
-                      desc="Find phone numbers in page body text with ±10 words of context → data/02_phone_scan.json, output/02_phone_*.csv"),
+                      desc="Find phone numbers in page body text (±10 words of context), label known/unknown → data/02_phone_scan.json, output/02_phone_*.csv. Run after ga4 so page views are available"),
+    "ai-errors": dict(phase="1·audit", script="2e_ai_errors.py", args=[], wp=False,
+                      desc="Parse the AI answer-accuracy report (pages behind errors, wrong facts) → data/02_ai_errors.json, output/02_ai_*.csv"),
     "ga4":       dict(phase="1·audit", script="3_ga4_merge.py", args=[], wp=False,
                       desc="Merge GA4 CSVs → data/03_merged.json (pass --lifetime/--ninety, or none to skip)"),
     "similarity":dict(phase="1·audit", script="4_similarity.py", args=[], wp=False,
@@ -65,6 +67,10 @@ STEPS = {
     "price-keepers": dict(phase="1·audit", script="2b_price_scan.py", args=["--keepers"], wp=False,
                       desc="Keeper-only price worklist from ftj_keeper_list.csv (+ views/age) → output/02_price_keepers.csv. "
                            "Re-run any time you swap in a new keeper CSV"),
+
+    "link-scan": dict(phase="1·audit", script="7_link_scan.py", args=[], wp=False,
+                      desc="Read-only: links on kept pages/menus pointing at moved or dismissed pages -> output/07_link_*.csv "
+                           "(needs ftj_keeper_list.csv, ftj_decisions.csv, ftj_remap_map.csv in the project root)"),
 
     # ── Phase 2 — decide what to keep/merge ───────────────────────────
     "group":     dict(phase="2·decide", script="6c_group.py", args=[], wp=False,
@@ -145,7 +151,7 @@ STEPS = {
 
 # Guided phase sequences (run in order, pausing at each step).
 SEQUENCES = {
-    "phase1": ["crawl", "extract", "price-scan", "phone-scan", "ga4", "similarity", "report", "review-audit", "price-keepers", "phone-keepers"],
+    "phase1": ["crawl", "extract", "price-scan", "ai-errors", "ga4", "phone-scan", "similarity", "report", "review-audit", "price-keepers", "phone-keepers"],
     "decide": ["group", "review-groups", "prep-blogs", "prep-pages"],
     "media":  ["media-download", "manifest", "run-phoso", "reconcile",
                "reconcile-report", "review-media", "media-upload-dry", "media-upload"],

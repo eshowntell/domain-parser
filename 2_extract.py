@@ -410,62 +410,147 @@ def get_live_h1(html: str) -> str:
 
 # ── Menu extraction ───────────────────────────────────────────────────────────
 
-def extract_menus(html: str, page_url: str) -> list[dict]:
-    """Pull every nav element from the homepage and return a flat menu record list."""
-    soup = BeautifulSoup(html, "lxml")
-    menus = []
-    nav_idx = 0
+# ══ ROLLBACK ═══════════════════════════════════════════════════════════════════
+# The ORIGINAL extract_menus() (it only walked <nav> elements) is kept below, commented out,
+# as it stood before 2026-11-25. To roll back: delete the new extract_menus() that follows
+# this block and un-comment this one. (A copy of the whole file is also in the project's
+# scratchpad history; git has the previous version.)
+# ═══════════════════════════════════════════════════════════════════════════════
+# def extract_menus(html: str, page_url: str) -> list[dict]:
+#     """Pull every nav element from the homepage and return a flat menu record list."""
+#     soup = BeautifulSoup(html, "lxml")
+#     menus = []
+#     nav_idx = 0
+#
+#     for nav in soup.find_all("nav"):
+#         nav_idx += 1
+#         aria_label = nav.get("aria-label", "").strip()
+#         nav_id     = nav.get("id", "").strip()
+#         nav_class  = " ".join(nav.get("class", []))
+#         nav_name   = aria_label or nav_id or nav_class or f"nav-{nav_idx}"
+#
+#         # Walk the link tree
+#         def walk(element, parent_text="", depth=0):
+#             for li in element.find_all("li", recursive=False):
+#                 a = li.find("a", recursive=False) or li.find("a")
+#                 if not a:
+#                     continue
+#                 href  = a.get("href", "").strip()
+#                 label = a.get_text(strip=True)
+#                 target = a.get("target", "")
+#                 if href and label:
+#                     abs_href = urljoin(page_url, href) if not href.startswith("http") else href
+#                     menus.append({
+#                         "menu_name":   nav_name,
+#                         "depth":       depth,
+#                         "label":       label,
+#                         "url":         abs_href,
+#                         "parent_text": parent_text,
+#                         "target":      target,
+#                     })
+#                 sub_ul = li.find("ul")
+#                 if sub_ul:
+#                     walk(sub_ul, label, depth + 1)
+#
+#         top_ul = nav.find("ul")
+#         if top_ul:
+#             walk(top_ul)
+#
+#     # Also capture any WP block navigation (Gutenberg nav blocks may exist elsewhere)
+#     for block_nav in soup.find_all(class_=re.compile(r"wp-block-navigation")):
+#         if block_nav.find_parent("nav"):
+#             continue  # already captured
+#         for a in block_nav.find_all("a", href=True):
+#             href  = a["href"].strip()
+#             label = a.get_text(strip=True)
+#             if href and label:
+#                 menus.append({
+#                     "menu_name":   "wp-block-navigation",
+#                     "depth":       0,
+#                     "label":       label,
+#                     "url":         urljoin(page_url, href),
+#                     "parent_text": "",
+#                     "target":      a.get("target", ""),
+#                 })
+#
+#     return menus
+# ══ END ROLLBACK ═══════════════════════════════════════════════════════════════
 
+
+def _menu_label(a) -> str:
+    """Link text, falling back to aria-label / title / hostname (icon-only links such as social buttons)."""
+    label = a.get_text(strip=True) or (a.get("aria-label") or "").strip() or (a.get("title") or "").strip()
+    if not label:
+        label = urlparse(a.get("href", "")).netloc.replace("www.", "")
+    return label
+
+
+def extract_menus(html: str, page_url: str) -> list[dict]:
+    """
+    Pull every navigation menu from the homepage and return a flat list of menu records.
+
+    NEW (2026-11-25): finds menus in two ways, because this site's theme does not wrap its menus in
+    <nav> (the old nav-only version found nothing even though the page has ~158 menu items):
+      1. <nav> elements (as before), and
+      2. any top-level <ul> whose items are WordPress menu items (<li class="menu-item ...">), e.g.
+         #menu-primary (mega menu), #menu-utility-menu, #menu-footer-social.
+    Nested sub-menus (including mega-menu columns) are walked recursively. Duplicates are dropped.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    menus: list[dict] = []
+    seen: set = set()
+
+    def add(menu_name, depth, label, url, parent_text, target):
+        key = (menu_name, depth, label, url, parent_text)
+        if key in seen:
+            return
+        seen.add(key)
+        menus.append({"menu_name": menu_name, "depth": depth, "label": label,
+                      "url": url, "parent_text": parent_text, "target": target})
+
+    def walk(ul, menu_name, parent_text="", depth=0):
+        for li in ul.find_all("li", recursive=False):
+            a = li.find("a", recursive=False) or li.find("a")
+            if not a:
+                continue
+            href = a.get("href", "").strip()
+            label = _menu_label(a)
+            if href and label and not href.startswith("#") and not href.lower().startswith(("javascript:", "tel:", "mailto:")):
+                add(menu_name, depth, label, urljoin(page_url, href) if not href.startswith("http") else href,
+                    parent_text, a.get("target", ""))
+            # sub-menus: every <ul> whose nearest <li> ancestor is THIS li (covers div-wrapped and multi-column lists)
+            for sub in li.find_all("ul"):
+                if sub.find_parent("li") is li:
+                    walk(sub, menu_name, label, depth + 1)
+
+    # 1. <nav> elements (original behaviour)
+    nav_idx = 0
     for nav in soup.find_all("nav"):
         nav_idx += 1
-        aria_label = nav.get("aria-label", "").strip()
-        nav_id     = nav.get("id", "").strip()
-        nav_class  = " ".join(nav.get("class", []))
-        nav_name   = aria_label or nav_id or nav_class or f"nav-{nav_idx}"
-
-        # Walk the link tree
-        def walk(element, parent_text="", depth=0):
-            for li in element.find_all("li", recursive=False):
-                a = li.find("a", recursive=False) or li.find("a")
-                if not a:
-                    continue
-                href  = a.get("href", "").strip()
-                label = a.get_text(strip=True)
-                target = a.get("target", "")
-                if href and label:
-                    abs_href = urljoin(page_url, href) if not href.startswith("http") else href
-                    menus.append({
-                        "menu_name":   nav_name,
-                        "depth":       depth,
-                        "label":       label,
-                        "url":         abs_href,
-                        "parent_text": parent_text,
-                        "target":      target,
-                    })
-                sub_ul = li.find("ul")
-                if sub_ul:
-                    walk(sub_ul, label, depth + 1)
-
+        name = (nav.get("aria-label", "").strip() or nav.get("id", "").strip()
+                or " ".join(nav.get("class", [])) or f"nav-{nav_idx}")
         top_ul = nav.find("ul")
         if top_ul:
-            walk(top_ul)
+            walk(top_ul, name)
 
-    # Also capture any WP block navigation (Gutenberg nav blocks may exist elsewhere)
+    # 2. WordPress menu lists, with or without a <nav> around them
+    for ul in soup.find_all("ul"):
+        if ul.find_parent("li", class_=re.compile(r"menu-item")):
+            continue                                   # a sub-menu: reached through its parent
+        if not ul.find("li", class_=re.compile(r"menu-item")):
+            continue
+        name = ul.get("id") or (" ".join(ul.get("class", [])) or "menu")
+        walk(ul, name)
+
+    # Gutenberg navigation blocks (original behaviour)
     for block_nav in soup.find_all(class_=re.compile(r"wp-block-navigation")):
         if block_nav.find_parent("nav"):
             continue  # already captured
         for a in block_nav.find_all("a", href=True):
-            href  = a["href"].strip()
+            href = a["href"].strip()
             label = a.get_text(strip=True)
             if href and label:
-                menus.append({
-                    "menu_name":   "wp-block-navigation",
-                    "depth":       0,
-                    "label":       label,
-                    "url":         urljoin(page_url, href),
-                    "parent_text": "",
-                    "target":      a.get("target", ""),
-                })
+                add("wp-block-navigation", 0, label, urljoin(page_url, href), "", a.get("target", ""))
 
     return menus
 

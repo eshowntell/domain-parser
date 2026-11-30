@@ -24,12 +24,12 @@ except ImportError:
 #  TARGET SITES  —  the knobs you change most. Edit here.
 # ═════════════════════════════════════════════════════════════
 # Live / source site being audited + migrated FROM (no trailing slash):
-SITE_URL          = "https://www.franketobeyjones.com"      # WP Local copy of the old site
+SITE_URL          = "http://alpha.local"      # Local copy of the old site (same paths/slugs as www.franketobeyjones.com; http because Python does not trust the local https cert)
 
 # Where Phase-2 rewrites FETCH source pages from. Options:
 #   SITE_URL                  <- same source site
 #   "http://legacyftj.local"  <- WP Local reference copy (fast, no rate limits)
-PHASE2_SOURCE_URL = "https://www.franketobeyjones.com"
+PHASE2_SOURCE_URL = "http://alpha.local"
 
 # New build site, migrated TO. Phase-2/3 scripts POST/PATCH here.
 #   "http://ftj4.local"       <- WP Local build
@@ -38,6 +38,14 @@ NEW_SITE_URL      = "http://ftj4.local"
 
 # Production domain baked into JSON-LD schema (NOT the .local build):
 SCHEMA_BASE_URL   = "https://www.franketobeyjones.com"
+
+# Public domains, used ONLY to decide whether a redirect is needed when a page's path is unchanged:
+#   same domain  + same path -> no redirect (it would loop)
+#   different domain         -> every page needs a redirect, even with the same path
+#   NEW blank (undecided)    -> treated as "different": the map keeps every row, so nothing is lost
+# Set NEW_SITE_PUBLIC_URL (here or in .env) once the go-live domain is decided, e.g. "https://www.ftj.org".
+OLD_SITE_PUBLIC_URL = os.getenv("OLD_SITE_PUBLIC_URL", "https://www.franketobeyjones.com")
+NEW_SITE_PUBLIC_URL = os.getenv("NEW_SITE_PUBLIC_URL", "")
 # ═════════════════════════════════════════════════════════════
 
 
@@ -57,6 +65,53 @@ WP_APP_PASSWORD = os.environ.get("WP_APP_PASSWORD", "")
 #   on   - always send them; a rejection is a hard failure (no fallback).
 # Does NOT affect NEW_WP_* (uploads to the new build site) or OLD_WP_*.
 WP_USE_AUTH = os.environ.get("WP_USE_AUTH", "auto").strip().lower()
+
+# ── Input files that live OUTSIDE the repo (set the paths in .env; blank = skipped) ──
+GA4_LIFETIME_CSV         = os.environ.get("GA4_LIFETIME_CSV", "")          # GA4 "Page path and screen class" export; used by 3_ga4_merge when no flags are given
+PAGES_ERRORS_CSV         = os.environ.get("PAGES_ERRORS_CSV", "")          # pages-with-known-errors list: page, grade (green/orange/red), "x" = not to transfer
+KNOWN_PHONE_NUMBERS_FILE = os.environ.get("KNOWN_PHONE_NUMBERS_FILE", "")  # known_phone_numbers.xlsx/.csv: tracked number, default/rule, dni pool, name
+GA4_YEAR_CSV            = os.environ.get("GA4_YEAR_CSV", "")              # same GA4 report for ~12 months: separates "stopped for good" from "quiet lately / seasonal"
+GA4_RECENT_CSV          = os.environ.get("GA4_RECENT_CSV", "")            # same GA4 report for a recent window (e.g. the last 2 months): is the traffic still coming?
+AI_ERRORS_HTML           = os.environ.get("AI_ERRORS_HTML", "")            # error-prone-urls.html: AI answer-accuracy report (pages behind errors) - see 2e_ai_errors.py
+
+# ── Suggested keeper decisions (5_report.py: "Suggested" column). A suggestion only; you decide. ──
+# Order of precedence: Cut > Keep > Review.   Cut = matches a pattern below, or marked "x" in PAGES_ERRORS_CSV.
+# Keep = more than SUGGEST_KEEP_MIN_VIEWS lifetime pageviews.  Review = flagged for money (a price mention)
+# or an unknown phone number (see 2d_phone_scan.py).
+SUGGEST_KEEP_MIN_VIEWS = 100
+
+# ── GA4 merge: credit views from OLD URLs to the page they now redirect to (3_ga4_merge.py) ──
+# History for a moved page sits under its old path in GA4. The merge asks the source site where each
+# unmatched GA4 path with at least this many views redirects, and adds those views to the current page.
+GA4_OLD_URL_MIN_VIEWS = 10
+
+# ── Page grade (5_report.py page_score): Migrate / Improve / Review / Archive, on a 0-100 score built from
+# views, sessions, time on site, content depth (words) and images. Minimum scores for each label: ──
+# ── Is the traffic still coming? (5_report.py "Traffic now"; needs GA4_RECENT_CSV) ──
+# The recent window's daily rate is compared with the page's own historic daily rate (lifetime views over the
+# days the page has existed, capped at the export's length).
+#   No traffic  tiny lifetime total and none recently          New        created inside the recent window
+#   Stopped     lifetime >= TREND_STOPPED_MIN_LIFETIME and <= TREND_STOPPED_MAX_RECENT recent views
+#   Fading      recent rate < TREND_FADING_PCT % of historic   Declining  < TREND_DECLINING_PCT % of historic
+#   Active      >= TREND_ACTIVE_MIN_PER_DAY views a day        Trickle    some traffic, under that rate
+TREND_NONE_MAX_LIFETIME   = 10
+TREND_SMALL_LIFETIME      = 30      # below this the history is too thin to compare rates: Trickle / No traffic only
+TREND_STOPPED_MIN_LIFETIME = 50
+TREND_STOPPED_MAX_RECENT  = 2       # views in the recent window at or below this = "nothing lately"
+TREND_STOPPED_MAX_YEAR    = 5       # with a 12-month export: at or below this many views in the year = Stopped for good;
+                                    # more than this but ~nothing lately = Quiet (seasonal / just ended). Without a
+                                    # 12-month export, "nothing lately" alone is called Stopped.
+TREND_FADING_PCT          = 25
+TREND_DECLINING_PCT       = 60
+TREND_ACTIVE_MIN_PER_DAY  = 1.0
+SUGGEST_REDIRECT_MIN_LIFETIME = 100   # Stopped pages with at least this many lifetime views are suggested "Redirect"
+GA4_RECENT_OLD_URL_MIN_VIEWS  = 3   # also used for the 12-month window
+
+GRADE_MIGRATE_MIN = 70
+GRADE_IMPROVE_MIN = 50
+GRADE_REVIEW_MIN  = 30      # below this = Archive
+GA4_OLD_URL_WORKERS   = 8
+SUGGEST_CUT_PATTERNS   = [r"featured.*apartment", r"apartments?.*of.*the.*month", r"featured-june-apartments"]  # regex, matched on URL + title
 
 # ── Credentials — Phase-2 source (local reference copy, if used) ──
 OLD_WP_USERNAME     = "Erik"

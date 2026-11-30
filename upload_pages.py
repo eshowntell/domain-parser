@@ -68,7 +68,8 @@ def find_parent_id(page: dict, dry_run: bool) -> int | None:
 
     # Already resolved and cached from a previous post this run
     old_url  = page.get("url", "")
-    url_path = urlparse(old_url).path.rstrip("/")
+    # target_path (stamped by 6c_stamp_targets.py) = where the page will live; blank = source URL path
+    url_path = (page.get("target_path") or urlparse(old_url).path).rstrip("/")
     parent_path = "/".join(url_path.split("/")[:-1])
     if not parent_path or parent_path == "/":
         return None
@@ -208,7 +209,7 @@ def main():
     # --force has no special meaning here anymore since updates are always safe
 
     # Sort shallowest first so parents post before children
-    pages.sort(key=lambda p: path_depth(p.get("url", "")))
+    pages.sort(key=lambda p: path_depth(p.get("target_path") or p.get("url", "")))
 
     if args.limit and args.limit > 0:
         pages = pages[:args.limit]

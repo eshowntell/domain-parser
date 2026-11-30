@@ -24,8 +24,16 @@ What counts as a number:
                  `python 2_extract.py --tel-only` (re-fetches pages, resumable).
 Not caught: bare 10-digit runs (2537526621), vanity numbers, callto:/sms: links.
 
+Known vs unknown: with a known-numbers sheet (config.KNOWN_PHONE_NUMBERS_FILE / --known; columns
+"tracked number", "default/rule", "dni pool", "name") every number is labelled
+  Known: tracked        a call-tracking number from the sheet (campaign name + where it forwards)
+  Known: main/default   a number the tracked numbers forward to
+  UNKNOWN               not in the sheet -> goes on the call list (output/02_phone_unknown_numbers.csv)
+
 Outputs:
   data/02_phone_scan.json            full detail (per page + per distinct number)
+  output/02_phone_unknown_numbers.csv  CALL LIST: each unknown number, how many pages, the URLs, sample
+                                     context, blank "Who/What is this" + "Action" columns
   output/02_phone_mentions.csv       one row per mention: URL, number, ±10-word context
   output/02_phone_numbers.csv        one row per distinct number, with a blank
                                      "New number (edit me)" column — the old->new key
@@ -65,6 +73,7 @@ OUT_JSON      = os.path.join(config.DATA_DIR, "02_phone_scan.json")
 OUT_MENTIONS  = os.path.join(config.OUTPUT_DIR, "02_phone_mentions.csv")
 OUT_NUMBERS   = os.path.join(config.OUTPUT_DIR, "02_phone_numbers.csv")
 OUT_KEEPERS   = os.path.join(config.OUTPUT_DIR, "02_phone_keepers.csv")
+OUT_UNKNOWN   = os.path.join(config.OUTPUT_DIR, "02_phone_unknown_numbers.csv")
 
 SITEWIDE_SHARE = 0.30   # a number on >= this share of scanned pages is flagged "Sitewide?"
 
@@ -163,10 +172,81 @@ def scan_page(page: dict, n_words: int) -> dict:
     }
 
 
-def build_numbers(results: list[dict]) -> list[dict]:
+def _fmt10(raw) -> str:
+    d = re.sub(r"\D", "", str(raw or ""))
+    d = d[-10:] if len(d) >= 10 else d
+    return f"{d[:3]}-{d[3:6]}-{d[6:]}" if len(d) == 10 else ""
+
+
+def load_known(path: str):
+    """Read the known-numbers sheet (.xlsx or .csv). Returns (tracked, defaults):
+       tracked  = {normalized number: {"name", "forwards_to", "pool"}}
+       defaults = {normalized number the tracked numbers forward to}"""
+    rows = []
+    if path.lower().endswith((".xlsx", ".xlsm")):
+        import openpyxl
+        ws = openpyxl.load_workbook(path, read_only=True, data_only=True).active
+        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+    else:
+        for enc in ("utf-8-sig", "cp1252"):
+            try:
+                with open(path, encoding=enc, newline="") as f:
+                    rows = [list(r) for r in csv.reader(f)]
+                break
+            except UnicodeDecodeError:
+                continue
+    if not rows:
+        return {}, set()
+    header = [str(c or "").strip().lower() for c in rows[0]]
+
+    def col(*names):
+        for i, h in enumerate(header):
+            if any(n in h for n in names):
+                return i
+        return None
+
+    c_t, c_d, c_p, c_n = col("tracked"), col("default", "rule"), col("dni", "pool"), col("name")
+    tracked, defaults = {}, set()
+    for r in rows[1:]:
+        get = lambda i: (r[i] if i is not None and i < len(r) else None)
+        t, d = _fmt10(get(c_t)), _fmt10(get(c_d))
+        if d:
+            defaults.add(d)
+        if t:
+            tracked[t] = {"name": str(get(c_n) or "").strip(), "forwards_to": d,
+                          "pool": str(get(c_p) or "").strip()}
+    return tracked, defaults
+
+
+def known_info(norm: str, known) -> dict:
+    """Label one normalized number. known=None means no sheet was supplied."""
+    if known is None:
+        return {"status": "Not checked", "name": "", "forwards_to": ""}
+    tracked, defaults = known
+    if norm in tracked:
+        t = tracked[norm]
+        name = t["name"] + (f" [DNI pool: {t['pool']}]" if t["pool"] else "")
+        return {"status": "Known: tracked", "name": name, "forwards_to": t["forwards_to"]}
+    if norm in defaults:
+        return {"status": "Known: main/default", "name": "number the tracked numbers forward to", "forwards_to": ""}
+    return {"status": "UNKNOWN", "name": "", "forwards_to": ""}
+
+
+def apply_known(results: list[dict], known) -> None:
+    for r in results:
+        for m in r["matches"]:
+            k = known_info(m["normalized"], known)
+            m["known_status"], m["known_name"], m["forwards_to"] = k["status"], k["name"], k["forwards_to"]
+        r["unknown_numbers"] = sorted({m["normalized"] for m in r["matches"] if m["known_status"] == "UNKNOWN"})
+
+
+def build_numbers(results: list[dict], known=None, traffic=None) -> list[dict]:
     mentions, pages, first = Counter(), defaultdict(set), {}
     kinds = defaultdict(set)
     tels = Counter()
+    contexts = defaultdict(list)
+    traffic = traffic or {}
+    views = lambda u: int((traffic.get(u.rstrip("/"), {}).get("pageviews_lifetime") or 0))
     for r in results:
         for m in r["matches"]:
             k = m["normalized"]
@@ -175,12 +255,19 @@ def build_numbers(results: list[dict]) -> list[dict]:
             pages[k].add(r["url"])
             kinds[k].add(m["kind"])
             first.setdefault(k, (r["url"], m["context"]))
+            if len(contexts[k]) < 3 and all(c[0] != r["url"] for c in contexts[k]):
+                contexts[k].append((r["url"], m["context"]))
     total_pages = max(len(results), 1)
     rows = []
     for k, n in mentions.most_common():
         share = len(pages[k]) / total_pages
+        urls = sorted(pages[k], key=lambda u: (-views(u), u))
+        info = known_info(k, known)
         rows.append({
             "number": k, "mentions": n, "pages": len(pages[k]),
+            "status": info["status"], "known_as": info["name"], "forwards_to": info["forwards_to"],
+            "urls": urls, "total_views": sum(views(u) for u in urls),
+            "contexts": [c[1] for c in contexts[k]],
             "share_of_pages": round(share, 3),
             "sitewide": share >= SITEWIDE_SHARE,
             "kinds": sorted(kinds[k]), "tel_links": tels[k],
@@ -202,9 +289,9 @@ def load_keeper_urls(path: str) -> set[str]:
 
 
 def write_mentions(results, path, traffic=None):
-    cols = ["URL", "Title", "Page Type", "Number (as written)", "Normalized", "Kind", "Is tel: Link",
-            "Link Text (tel: links)", "Context (10 words either side)", "Times This Number Is On Page",
-            "Word Offset"]
+    cols = ["URL", "Title", "Page Type", "Number (as written)", "Normalized", "Known?", "Known As", "Kind",
+            "Is tel: Link", "Link Text (tel: links)", "Context (10 words either side)",
+            "Times This Number Is On Page", "Word Offset"]
     if traffic is not None:
         cols.insert(3, "Pageviews (Lifetime)")
     cols.append("Replace With (edit me)")
@@ -214,7 +301,8 @@ def write_mentions(results, path, traffic=None):
         w.writerow(cols)
         for r in sorted(results, key=lambda r: r["url"]):
             for m in r["matches"]:
-                row = [r["url"], r["title"], r["type"], m["raw"], m["normalized"], m["kind"],
+                row = [r["url"], r["title"], r["type"], m["raw"], m["normalized"],
+                       m.get("known_status", ""), m.get("known_name", ""), m["kind"],
                        "YES" if m.get("tel_link") else "", m.get("link_text", ""),
                        m["context"], m["times_on_page"],
                        "" if m["offset_words"] is None else m["offset_words"], ""]
@@ -228,12 +316,29 @@ def write_mentions(results, path, traffic=None):
 def write_numbers(rows):
     with open(OUT_NUMBERS, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["Number", "Mentions", "Pages", "Share of Pages", "Sitewide?", "Kinds", "tel: Links",
+        w.writerow(["Number", "Known?", "Known As / Campaign", "Forwards To", "Mentions", "Pages",
+                    "Share of Pages", "Sitewide?", "Kinds", "tel: Links",
                     "Example URL", "Example Context", "New Number (edit me)", "Note (edit me)"])
         for r in rows:
-            w.writerow([r["number"], r["mentions"], r["pages"], f"{r['share_of_pages']:.1%}",
-                        "YES" if r["sitewide"] else "", ", ".join(r["kinds"]), r["tel_links"] or "",
-                        r["example_url"], r["example_context"], "", ""])
+            w.writerow([r["number"], r["status"], r["known_as"], r["forwards_to"], r["mentions"], r["pages"],
+                        f"{r['share_of_pages']:.1%}", "YES" if r["sitewide"] else "", ", ".join(r["kinds"]),
+                        r["tel_links"] or "", r["example_url"], r["example_context"], "", ""])
+
+
+def write_unknown(rows):
+    """The call list: numbers not in the known-numbers sheet, busiest first."""
+    unknown = sorted((r for r in rows if r["status"] == "UNKNOWN"),
+                     key=lambda r: (-r["pages"], -r["mentions"], r["number"]))
+    with open(OUT_UNKNOWN, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["Number", "Mentions", "Pages", "Total Views of Those Pages", "Kinds",
+                    "Pages (URLs, most-viewed first, up to 20)", "Sample Context (up to 3)",
+                    "Who / What Is This (edit me)", "Action (edit me)"])
+        for r in unknown:
+            w.writerow([r["number"], r["mentions"], r["pages"], r["total_views"], ", ".join(r["kinds"]),
+                        "\n".join(r["urls"][:20]) + (f"\n… +{len(r['urls']) - 20} more" if len(r["urls"]) > 20 else ""),
+                        "\n".join(r["contexts"]), "", ""])
+    return len(unknown)
 
 
 def main():
@@ -243,6 +348,8 @@ def main():
     ap.add_argument("--keepers", nargs="?", const=config.PHASE2_KEEPER_CSV, default=None, metavar="CSV",
                     help="Also write output/02_phone_keepers.csv for the URLs in this keeper CSV "
                          "(default ftj_keeper_list.csv)")
+    ap.add_argument("--known", default=getattr(config, "KNOWN_PHONE_NUMBERS_FILE", ""), metavar="FILE",
+                    help="Known-numbers sheet (.xlsx/.csv). Default: KNOWN_PHONE_NUMBERS_FILE in .env")
     args = ap.parse_args()
 
     log.info("=" * 65)
@@ -256,7 +363,21 @@ def main():
     log.info(f"Loaded {len(pages)} pages from {args.infile}")
 
     results = [scan_page(p, args.words) for p in pages]
-    numbers = build_numbers(results)
+
+    known = None
+    if args.known and os.path.exists(args.known):
+        known = load_known(args.known)
+        log.info(f"Known-numbers sheet: {len(known[0])} tracked numbers, {len(known[1])} forward-to numbers ({args.known})")
+    else:
+        log.warning("No known-numbers sheet (set KNOWN_PHONE_NUMBERS_FILE in .env or pass --known) — "
+                    "numbers will not be labelled known/unknown.")
+    apply_known(results, known)
+
+    traffic = {}
+    if os.path.exists(MERGED_FILE):
+        with open(MERGED_FILE, encoding="utf-8") as f:
+            traffic = {p.get("url", "").rstrip("/"): p for p in json.load(f)}
+    numbers = build_numbers(results, known, traffic)
 
     with_phone = [r for r in results if r["phone_count"]]
     summary = {
@@ -273,6 +394,11 @@ def main():
         "pages_with_tel_links": sum(1 for r in results if r["tel_link_count"]),
         "tel_link_mentions": sum(1 for r in results for m in r["matches"] if m.get("tel_link")),
         "tel_link_hidden_mentions": sum(1 for r in results for m in r["matches"] if m["kind"] == "tel_link_hidden"),
+        "known_sheet_loaded": known is not None,
+        "unknown_numbers": sum(1 for n in numbers if n["status"] == "UNKNOWN"),
+        "unknown_mentions": sum(n["mentions"] for n in numbers if n["status"] == "UNKNOWN"),
+        "pages_with_unknown_number": sum(1 for r in results if r["unknown_numbers"]),
+        "known_tracked_numbers_found": sum(1 for n in numbers if n["status"] == "Known: tracked"),
     }
 
     keeper_info = None
@@ -281,10 +407,6 @@ def main():
             log.error(f"Keeper CSV not found: {args.keepers}  (export it from the audit dashboard first)")
             sys.exit(1)
         keepers = load_keeper_urls(args.keepers)
-        traffic = {}
-        if os.path.exists(MERGED_FILE):
-            with open(MERGED_FILE, encoding="utf-8") as f:
-                traffic = {p.get("url", "").rstrip("/"): p for p in json.load(f)}
         kept = [r for r in results if r["url"].rstrip("/") in keepers]
         n = write_mentions(kept, OUT_KEEPERS, traffic=traffic)
         keeper_info = {"keepers_listed": len(keepers), "keepers_found": len(kept),
@@ -296,6 +418,7 @@ def main():
         json.dump({"summary": summary, "numbers": numbers, "pages": results}, f, indent=2, ensure_ascii=False)
     write_mentions(results, OUT_MENTIONS)
     write_numbers(numbers)
+    n_unknown = write_unknown(numbers) if known is not None else 0
 
     s = summary
     log.info("")
@@ -316,8 +439,12 @@ def main():
         log.info(f"Sitewide? (>= {SITEWIDE_SHARE:.0%} of pages — likely theme-level): {s['sitewide_numbers']}")
     else:
         log.info(f"No number is on >= {SITEWIDE_SHARE:.0%} of pages (header/footer numbers are not leaking into body text).")
+    if known is not None:
+        log.info(f"Known vs unknown: {s['known_tracked_numbers_found']} tracked number(s) found in page text | "
+                 f"{s['unknown_numbers']} UNKNOWN number(s), {s['unknown_mentions']} mentions on "
+                 f"{s['pages_with_unknown_number']} pages  -> call list: {OUT_UNKNOWN}")
     for r in numbers[:12]:
-        log.info(f"  {r['number']}  x{r['mentions']} on {r['pages']} pages")
+        log.info(f"  {r['number']}  [{r['status']}]  x{r['mentions']} on {r['pages']} pages")
     if keeper_info:
         log.info(f"KEEPERS: {keeper_info}")
         log.info(f"Saved -> {OUT_KEEPERS}")

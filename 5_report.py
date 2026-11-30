@@ -19,8 +19,10 @@ HTML Dashboard:
   — Tab navigation between the four views
 """
 
+import csv
 import json
 import os
+import re
 import sys
 from datetime import datetime
 
@@ -201,6 +203,7 @@ def annotate_phones(pages: list[dict]) -> None:
     if not scan:
         log.warning("  No phone scan found - run 2d_phone_scan.py to add the Phone Numbers tab.")
         return
+    _PHONE_NUMBERS[:] = scan.get("numbers", [])
     by_url = {r.get("url", "").rstrip("/"): r for r in scan.get("pages", [])}
     hit = 0
     for p in pages:
@@ -209,8 +212,237 @@ def annotate_phones(pages: list[dict]) -> None:
             continue
         p["phone_n"] = r.get("phone_count", 0)
         p["phone_matches"] = r.get("matches", [])
+        p["phone_unknown_numbers"] = r.get("unknown_numbers", [])
+        p["phone_unknown_n"] = sum(1 for m in p["phone_matches"] if m.get("known_status") == "UNKNOWN")
         hit += 1 if p["phone_n"] else 0
+    # page views per number come from the merged traffic, so the call list is ordered by what people actually see
+    vmap = {q.get("url", "").rstrip("/"): int(float(q.get("pageviews_lifetime", 0) or 0)) for q in pages}
+    for n in _PHONE_NUMBERS:
+        n["urls"] = sorted(n.get("urls", []), key=lambda u: (-vmap.get(u.rstrip("/"), 0), u))
+        n["total_views"] = sum(vmap.get(u.rstrip("/"), 0) for u in n["urls"])
     log.info(f"Pages with phone numbers: {hit}")
+
+
+_GRADE_RANK = {"green": 1, "orange": 2, "red": 3}
+
+
+def _url_path(u: str) -> str:
+    from urllib.parse import urlparse
+    return urlparse((u or "").strip()).path.rstrip("/").lower() or "/"
+
+
+def annotate_errors(pages: list[dict]) -> None:
+    """
+    Joins the pages-with-known-errors list (config.PAGES_ERRORS_CSV: page, grade, "x" = not to
+    transfer / needs redirect) onto pages by URL PATH. A page can appear on several rows with
+    different grades (read as one row per claim), so the page's grade is the WORST one. Adds:
+      err_grade        worst grade: red > orange > green
+      err_rows         how many rows listed the page
+      err_not_transfer True if ANY row for the page has an x
+    Only rows on franketobeyjones.com / www.franketobeyjones.com are matched (other hosts - third-party
+    listings, www2 - are not pages of this site).
+    """
+    path = getattr(config, "PAGES_ERRORS_CSV", "")
+    if not path or not os.path.exists(path):
+        log.info("  No PAGES_ERRORS_CSV set/found - error-grade columns skipped.")
+        return
+    from urllib.parse import urlparse
+    by_path: dict[str, dict] = {}
+    other = 0
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            with open(path, encoding=enc, newline="") as f:
+                rows = list(csv.reader(f))[1:]
+            break
+        except UnicodeDecodeError:
+            continue
+    for r in rows:
+        if not r or not r[0].strip():
+            continue
+        host = urlparse(r[0].strip()).netloc.lower()
+        if host not in ("franketobeyjones.com", "www.franketobeyjones.com"):
+            other += 1
+            continue
+        g = (r[1] if len(r) > 1 else "").strip().lower()
+        x = bool(len(r) > 2 and r[2].strip())
+        e = by_path.setdefault(_url_path(r[0]), {"grade": "", "rows": 0, "x": False})
+        e["rows"] += 1
+        e["x"] = e["x"] or x
+        if _GRADE_RANK.get(g, 0) > _GRADE_RANK.get(e["grade"], 0):
+            e["grade"] = g
+    matched = 0
+    for p in pages:
+        if "?" in p.get("url", ""):          # query-string URLs (e.g. bold-timeline) share path "/"
+            continue
+        e = by_path.get(_url_path(p.get("url", "")))
+        if e:
+            p["err_grade"], p["err_rows"], p["err_not_transfer"] = e["grade"], e["rows"], e["x"]
+            matched += 1
+    unmatched = [k for k in by_path if k not in {_url_path(p.get("url", "")) for p in pages}]
+    log.info(f"Errors list: {len(by_path)} own-site pages listed, {matched} matched to the crawl; "
+             f"{sum(1 for p in pages if p.get('err_not_transfer'))} marked not-to-transfer; "
+             f"{other} rows on other hosts ignored; {len(unmatched)} own-site paths not in the crawl")
+
+
+def annotate_ai_errors(pages: list[dict]) -> None:
+    """
+    Joins data/02_ai_errors.json (2e_ai_errors.py - the AI answer-accuracy report) onto pages by PATH.
+    Own-site pages only (third-party listings and www2 are ignored). Adds:
+      ai_cited        how many AI answers cited the page
+      ai_wrong        wrong statements traced to the page
+      ai_error_rate   % of the page's statements that were wrong
+      ai_facts_wrong  key facts for which THIS page shows a wrong value (the corrections key)
+    """
+    data = load_json(AI_ERRORS, fallback=None)
+    if not data:
+        log.info("  No AI errors data (run 2e_ai_errors.py) - AI columns skipped.")
+        return
+    _AI_FACTS[:] = data.get("facts", [])
+    by_path = {q["path"]: q for q in data.get("pages", []) if q.get("own_site")}
+    facts_by_path: dict[str, list] = {}
+    for f in _AI_FACTS:
+        for u in f.get("own_pages_wrong", []):
+            facts_by_path.setdefault(_url_path(u), []).append(f["fact"])
+    matched = 0
+    for p in pages:
+        if "?" in p.get("url", ""):
+            continue
+        k = _url_path(p.get("url", ""))
+        q = by_path.get(k)
+        if q:
+            p["ai_cited"], p["ai_wrong"], p["ai_error_rate"] = q["cited_by_answers"], q["wrong"], q["error_rate_pct"]
+            matched += 1
+        if k in facts_by_path:
+            p["ai_facts_wrong"] = facts_by_path[k]
+    log.info(f"AI accuracy report: {len(by_path)} own-site pages listed, {matched} matched to the crawl; "
+             f"{sum(1 for p in pages if p.get('ai_wrong', 0) > 0)} pages have wrong statements traced to them")
+
+
+def annotate_traffic_trend(pages: list[dict]) -> None:
+    """
+    Is the traffic still coming? Compares each page's views in the RECENT window (GA4_RECENT_CSV, e.g. the
+    last two months) with its own historic daily rate (lifetime views over the days it has existed, capped
+    at the lifetime export's length). Adds:
+      views_recent, sessions_recent, recent_days
+      rate_now / rate_hist     views per day now vs. historically
+      trend_pct                rate_now as % of rate_hist
+      traffic_now              No traffic / New / Stopped / Quiet / Fading / Declining / Active / Trickle
+    With a 12-month export (GA4_YEAR_CSV) Stopped means almost nothing for a whole year; "Quiet" means nothing
+    lately but views earlier in the year (seasonal, or ended recently) - not a redirect candidate.
+    Thresholds: TREND_* in config.py. Does nothing if no recent export was merged.
+    """
+    meta = load_json(GA_META_FILE, fallback={}) or {}
+    rdays, ldays = meta.get("recent_days"), meta.get("lifetime_days")
+    ydays = meta.get("year_days")
+    has_year = bool(ydays) and any("pageviews_year" in p for p in pages)
+    if not rdays or not ldays or not any("pageviews_recent" in p for p in pages):
+        log.info("  No recent-window data (set GA4_RECENT_CSV and re-run 3_ga4_merge.py) - 'Traffic now' skipped.")
+        return
+    from datetime import date as _d
+    end = _d.fromisoformat(meta["end_iso"])
+    g = lambda k, d: getattr(config, k, d)
+    counts: dict[str, int] = {}
+    for p in pages:
+        if p.get("type") not in ("page", "post") or p.get("status") != "publish" or "?" in p.get("url", ""):
+            continue
+        life = int(float(p.get("pageviews_lifetime", 0) or 0))
+        rec = int(float(p.get("pageviews_recent", 0) or 0))
+        yr = int(float(p.get("pageviews_year", 0) or 0)) if has_year else 0
+        try:
+            age = (end - _d.fromisoformat((p.get("date_created") or "")[:10])).days
+        except ValueError:
+            age = ldays
+        if p.get("pageviews_old_urls", 0) > 0:        # its history lives on old URLs, so it is older than its WP date
+            age = ldays
+        days_hist = max(min(ldays, age), 1)
+        rate_hist = life / days_hist
+        rate_now = rec / rdays
+        pct = round(rate_now / rate_hist * 100) if rate_hist > 0 else 0
+        if life < g("TREND_NONE_MAX_LIFETIME", 10) and rec == 0 and (not has_year or yr == 0):
+            label = "No traffic"
+        elif age < rdays:
+            label = "New"
+        elif life < g("TREND_SMALL_LIFETIME", 30):
+            label = "Trickle" if (rec > 0 or yr > 0) else "No traffic"
+        elif has_year and yr <= g("TREND_STOPPED_MAX_YEAR", 5) and life >= g("TREND_STOPPED_MIN_LIFETIME", 50):
+            label = "Stopped"          # nothing for a whole year
+        elif rec <= g("TREND_STOPPED_MAX_RECENT", 2) and life >= g("TREND_STOPPED_MIN_LIFETIME", 50):
+            label = "Quiet" if has_year else "Stopped"   # nothing lately, but views earlier in the year (seasonal / just ended)
+        elif pct < g("TREND_FADING_PCT", 25):
+            label = "Fading"
+        elif pct < g("TREND_DECLINING_PCT", 60):
+            label = "Declining"
+        elif rate_now >= g("TREND_ACTIVE_MIN_PER_DAY", 1.0):
+            label = "Active"
+        else:
+            label = "Trickle"
+        p["recent_days"], p["views_recent"] = rdays, rec
+        if has_year:
+            p["year_days"], p["views_year"] = ydays, yr
+        p["rate_now"], p["rate_hist"], p["trend_pct"], p["traffic_now"] = round(rate_now, 2), round(rate_hist, 2), pct, label
+        counts[label] = counts.get(label, 0) + 1
+    log.info(f"Traffic now (last {rdays} days vs history): " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda x: -x[1])))
+
+
+def annotate_suggestions(pages: list[dict]) -> None:
+    """
+    Rule-based keeper suggestion per page (a suggestion only - you decide in the dashboard).
+      Cut    URL/title matches config.SUGGEST_CUT_PATTERNS (featured-apartment series) OR the page is
+             marked x (not to transfer) in the errors list
+      Redirect  traffic has Stopped (see annotate_traffic_trend) but the page had >= SUGGEST_REDIRECT_MIN_LIFETIME
+             lifetime views: worth a redirect, not a transfer / recreate
+      Keep   more than config.SUGGEST_KEEP_MIN_VIEWS lifetime pageviews
+      Review flagged for money (any price mention) or an unknown phone number
+    Precedence Cut > Redirect > Keep > Review. A Keep page that is also flagged keeps the flags in
+    `suggest_why` and `needs_review`, so nothing is hidden.
+    """
+    keep_min = getattr(config, "SUGGEST_KEEP_MIN_VIEWS", 100)
+    cut_res = [re.compile(x, re.I) for x in getattr(config, "SUGGEST_CUT_PATTERNS", [])]
+    redirect_min = getattr(config, "SUGGEST_REDIRECT_MIN_LIFETIME", 100)
+    counts = {"Cut": 0, "Redirect": 0, "Keep": 0, "Review": 0}
+    for p in pages:
+        p["suggest"], p["suggest_why"], p["needs_review"] = "", "", False
+        if p.get("status") != "publish" or is_artifact(p) or p.get("type") not in ("page", "post"):
+            continue
+        hay = f"{p.get('url', '')} {p.get('title', '')}"
+        cut = []
+        if any(rx.search(hay) for rx in cut_res):
+            cut.append("featured-apartment series (stale)")
+        if p.get("err_not_transfer"):
+            cut.append("marked not-to-transfer in errors list")
+        if cut and p.get("ai_cited", 0) > 0:
+            cut.append(f"cited by {p['ai_cited']} AI answers - redirect to the right page, not the blog home")
+        views = int(float(p.get("pageviews_lifetime", 0) or 0))
+        flags = []
+        if p.get("price_n", 0) > 0:
+            flags.append("money (living-cost)" if p.get("price_living") else "money")
+        if p.get("phone_unknown_n", 0) > 0:
+            flags.append(f"unknown phone ({len(p.get('phone_unknown_numbers', []))})")
+        if p.get("ai_wrong", 0) > 0:
+            flags.append(f"AI errors ({p['ai_wrong']} wrong, cited by {p.get('ai_cited', 0)})")
+        p["needs_review"] = bool(flags)
+        if cut:
+            p["suggest"], why = "Cut", "; ".join(cut)
+        elif p.get("traffic_now") == "Stopped" and views >= redirect_min:
+            p["suggest"], why = "Redirect", (f"had {views:,} views but only {p.get('views_recent', 0)} in the last "
+                                             f"{p.get('recent_days', '?')} days - redirect, don't recreate")
+        elif views > keep_min:
+            p["suggest"], why = "Keep", f">{keep_min} views ({views:,})"
+            if p.get("traffic_now") in ("Fading", "Declining"):
+                why += f" | traffic {p['traffic_now'].lower()} ({p.get('trend_pct', 0)}% of its historic rate)"
+            elif p.get("traffic_now") == "Quiet":
+                why += (f" | quiet lately ({p.get('views_recent', 0)} in {p.get('recent_days', '?')} days, "
+                        f"{p.get('views_year', 0)} in the last {p.get('year_days', '?')} days)")
+        elif flags:
+            p["suggest"], why = "Review", "flagged: " + ", ".join(flags)
+        else:
+            continue
+        if flags and p["suggest"] != "Review":
+            why += " | also flagged: " + ", ".join(flags)
+        p["suggest_why"] = why
+        counts[p["suggest"]] += 1
+    log.info(f"Suggested decisions: Cut {counts['Cut']}, Redirect {counts['Redirect']}, Keep {counts['Keep']}, Review {counts['Review']}; "
+             f"{sum(1 for p in pages if p.get('needs_review'))} pages flagged for money / unknown phone")
 
 
 def _compact_today() -> str:
@@ -230,6 +462,62 @@ def _load_ga_dates() -> tuple:
 
 
 def page_score(page: dict) -> tuple:
+    """
+    Page grade, v2 (2026-11-25). Returns (score 0-100, label Migrate / Improve / Review / Archive).
+
+    Built only from numbers that are actually meaningful for this site: GA4 views, sessions and time on
+    site (average engagement time per active user), plus content depth and images. Engaged-session rate
+    and key events are NOT used - the GA4 property has no key events set up and the pages export carries
+    no engaged-session count, so v1 (below) scored everything as 0% engaged.
+
+      Views        0-25   lifetime views for the URL, including views recorded under old URLs that
+                          redirect to it (3_ga4_merge.py)
+      Sessions     0-15
+      Time on site 0-15   neutral (7) when there is no traffic or fewer than 5 sessions (too few to trust)
+      Words        0-18   content depth
+      Images       0-7
+    raw (max 80) is scaled to 0-100; rich content (600+ words) with a good dwell time (>= 60 s) gets x1.1,
+    and rich content with no traffic history x1.06 (substance is a positive signal on its own).
+    Label cut-offs are config.GRADE_MIGRATE_MIN / GRADE_IMPROVE_MIN / GRADE_REVIEW_MIN.
+    The previous engagement-based scorer is kept as page_score_v1_engagement() for rollback.
+    """
+    views    = _blog_views(page)
+    sessions = int(float(page.get("sessions_lifetime", 0) or 0))
+    time_s   = float(page.get("avg_engagement_time", 0) or 0)
+    words    = int(page.get("word_count", 0) or 0)
+    images   = int(page.get("image_count", 0) or 0)
+
+    def band(x, cuts):                       # cuts = [(upper_bound, points), ...] ; last is the open-ended top
+        for ub, pts in cuts:
+            if x <= ub:
+                return pts
+        return cuts[-1][1]
+
+    a = band(views, [(0, 0), (5, 3), (25, 7), (100, 11), (500, 16), (2000, 20), (10000, 23), (float("inf"), 25)])
+    b = band(sessions, [(0, 0), (5, 2), (25, 5), (100, 8), (500, 11), (2000, 13), (float("inf"), 15)])
+    if sessions < 5:
+        t = 7
+    else:
+        t = band(time_s, [(14.99, 2), (24.99, 5), (39.99, 8), (59.99, 11), (89.99, 13), (float("inf"), 15)])
+    w = 0 if words == 0 else 4 if words < 100 else 9 if words < 300 else 13 if words < 600 else 16 if words < 1000 else 18
+    i = 0 if images == 0 else 2 if images == 1 else 4 if images <= 3 else 6 if images <= 6 else 7
+
+    raw = a + b + t + w + i
+    if words >= 600:
+        if sessions >= 5 and time_s >= 60:
+            raw = int(raw * 1.10)
+        elif views == 0:
+            raw = int(raw * 1.06)
+    score = max(0, min(100, round(raw * 100 / 80)))
+
+    if   score >= getattr(config, "GRADE_MIGRATE_MIN", 70): label = "Migrate"
+    elif score >= getattr(config, "GRADE_IMPROVE_MIN", 50): label = "Improve"
+    elif score >= getattr(config, "GRADE_REVIEW_MIN", 30):  label = "Review"
+    else:                                                   label = "Archive"
+    return score, label
+
+
+def page_score_v1_engagement(page: dict) -> tuple:   # ROLLBACK COPY of the pre-2026-11-25 scorer (not used)
     """
     Score a page 0–100 for migration worthiness.
     Returns (score: int, label: str) where label is one of:
@@ -346,6 +634,9 @@ DATA_CLUSTERS = os.path.join(config.DATA_DIR, "04_clusters.json")
 GA_META_FILE  = os.path.join(config.DATA_DIR, "03_ga_meta.json")
 PRICE_SCAN    = os.path.join(config.DATA_DIR, "02_price_scan.json")   # from 2b_price_scan.py (optional)
 PHONE_SCAN    = os.path.join(config.DATA_DIR, "02_phone_scan.json")   # from 2d_phone_scan.py (optional)
+_PHONE_NUMBERS: list[dict] = []   # per-distinct-number summary from the phone scan (filled by annotate_phones)
+AI_ERRORS     = os.path.join(config.DATA_DIR, "02_ai_errors.json")    # from 2e_ai_errors.py (optional)
+_AI_FACTS: list[dict] = []        # "facts where the pages need attention" (filled by annotate_ai_errors)
 
 XL_OUT   = os.path.join(config.OUTPUT_DIR, "ftj_site_audit.xlsx")
 HTML_OUT = os.path.join(config.OUTPUT_DIR, "ftj_site_audit.html")
@@ -454,6 +745,11 @@ def build_inventory_tab(wb: Workbook, pages: list[dict], ga_start: str, ga_end: 
         "Slug", "Template",
         "Blog Views %", "Blog Age %", "Views/Day", "Blog Score", "Blog Grade", "Blog Diagnosis",
         "Price Mentions", "Living-Cost $", "Price Tags", "Phone Numbers",
+        "Error Grade", "Error Rows", "Not To Transfer (x)", "Unknown Phone #s", "Suggested", "Suggested Why",
+        "AI Cited By", "AI Wrong Statements", "AI Error Rate %", "AI Wrong Facts",
+        "Views From Old URLs", "Sessions From Old URLs",
+        "Views (Recent Window)", "Sessions (Recent Window)", "Traffic Now", "Recent Rate vs History %",
+        "Views (12-Month Window)", "Sessions (12-Month Window)",
     ]
     write_header_row(ws, headers)
 
@@ -491,6 +787,24 @@ def build_inventory_tab(wb: Workbook, pages: list[dict], ga_start: str, ga_end: 
             "YES" if page.get("price_living") else "",
             page.get("price_tags", ""),
             page.get("phone_n", ""),
+            page.get("err_grade", ""),
+            page.get("err_rows", ""),
+            "x" if page.get("err_not_transfer") else "",
+            page.get("phone_unknown_n", "") or "",
+            page.get("suggest", ""),
+            page.get("suggest_why", ""),
+            page.get("ai_cited", ""),
+            page.get("ai_wrong", ""),
+            page.get("ai_error_rate", ""),
+            len(page.get("ai_facts_wrong", [])) or "",
+            page.get("pageviews_old_urls", "") or "",
+            page.get("sessions_old_urls", "") or "",
+            page.get("views_recent", ""),
+            page.get("sessions_recent", ""),
+            page.get("traffic_now", ""),
+            page.get("trend_pct", ""),
+            page.get("views_year", ""),
+            page.get("sessions_year", ""),
         ]
         for c, val in enumerate(row, start=1):
             cell = ws.cell(row=r, column=c, value=val)
@@ -584,8 +898,8 @@ def build_phone_tab(wb: Workbook, pages: list[dict]):
     ws = wb.create_sheet("Phone Numbers")
     ws.freeze_panes = "A2"
     headers = ["URL", "Title", "Type", "Status", "Pageviews (Lifetime)", "Number (As Written)",
-               "Normalized", "Context (10 Words Either Side)", "Kind", "Times This Number Is On Page",
-               "Is tel: Link", "Link Text (tel: links)"]
+               "Normalized", "Known?", "Known As", "Context (10 Words Either Side)", "Kind",
+               "Times This Number Is On Page", "Is tel: Link", "Link Text (tel: links)"]
     write_header_row(ws, headers)
     r = 2
     for page in pages:
@@ -593,6 +907,7 @@ def build_phone_tab(wb: Workbook, pages: list[dict]):
             row = [
                 page.get("url", ""), page.get("title", ""), page.get("type", ""), page.get("status", ""),
                 page.get("pageviews_lifetime", 0), m.get("raw", ""), m.get("normalized", ""),
+                m.get("known_status", ""), m.get("known_name", ""),
                 m.get("context", ""), m.get("kind", ""), m.get("times_on_page", ""),
                 "YES" if m.get("tel_link") else "", m.get("link_text", ""),
             ]
@@ -600,15 +915,81 @@ def build_phone_tab(wb: Workbook, pages: list[dict]):
                 cell = ws.cell(row=r, column=c, value=val)
                 cell.font = BODY_FONT
                 cell.border = THIN_BORDER
-                cell.alignment = Alignment(vertical="top", wrap_text=(c == 8))
+                cell.alignment = Alignment(vertical="top", wrap_text=(c == 10))
                 if c == 1 and val:
                     cell.font = Font(name="Arial", size=9, color="1155CC")
+                if c == 8 and val == "UNKNOWN":
+                    cell.font = Font(name="Arial", size=9, bold=True, color="C00000")
             r += 1
     auto_width(ws)
-    ws.column_dimensions["H"].width = 90
+    ws.column_dimensions["J"].width = 90
     if r > 2:
         add_table(ws, f"A1:{get_column_letter(len(headers))}{r - 1}", "PhoneNumbersTable")
     log.info(f"  Tab 'Phone Numbers': {r - 2} rows")
+    return ws
+
+
+# ── TAB: Unknown Numbers (the call list) ───────────────────────
+
+def build_unknown_numbers_tab(wb: Workbook):
+    """Phone numbers on the site that are NOT in the known-numbers sheet, busiest first,
+    with every page they are on - the list to call/verify."""
+    unknown = sorted((n for n in _PHONE_NUMBERS if n.get("status") == "UNKNOWN"),
+                     key=lambda n: (-n.get("pages", 0), -n.get("mentions", 0)))
+    if not unknown:
+        log.info("  Tab 'Unknown Numbers': skipped (no unknown numbers, or no known-numbers sheet)")
+        return None
+    ws = wb.create_sheet("Unknown Numbers")
+    ws.freeze_panes = "A2"
+    headers = ["Number", "Mentions", "Pages", "Total Views of Those Pages", "Pages (URLs, most-viewed first)",
+               "Sample Context", "Who / What Is This (edit me)", "Action (edit me)"]
+    write_header_row(ws, headers)
+    for r, n in enumerate(unknown, start=2):
+        urls = n.get("urls", [])
+        row = [n["number"], n["mentions"], n["pages"], n.get("total_views", 0),
+               "\n".join(urls[:30]) + (f"\n... +{len(urls) - 30} more" if len(urls) > 30 else ""),
+               "\n".join(n.get("contexts", [])), "", ""]
+        for c, val in enumerate(row, start=1):
+            cell = ws.cell(row=r, column=c, value=val)
+            cell.font = BODY_FONT
+            cell.border = THIN_BORDER
+            cell.alignment = Alignment(vertical="top", wrap_text=(c in (5, 6)))
+    auto_width(ws)
+    ws.column_dimensions["E"].width = 70
+    ws.column_dimensions["F"].width = 70
+    add_table(ws, f"A1:{get_column_letter(len(headers))}{len(unknown) + 1}", "UnknownNumbersTable")
+    log.info(f"  Tab 'Unknown Numbers': {len(unknown)} numbers")
+    return ws
+
+
+# ── TAB: AI Error Facts (corrections key) ──────────────────────
+
+def build_ai_facts_tab(wb: Workbook):
+    """Key facts the AI assistants got wrong, with the pages that show the wrong / right value.
+    This is the corrections key for the pricing step."""
+    if not _AI_FACTS:
+        log.info("  Tab 'AI Error Facts': skipped (no AI errors data)")
+        return None
+    ws = wb.create_sheet("AI Error Facts")
+    ws.freeze_panes = "A2"
+    headers = ["Key Fact (answer key value)", "Importance", "Wrong Statements", "Models",
+               "Pages Showing A Wrong Value", "Pages Showing The Right Value", "Right Value On A Cited Page?",
+               "What To Do", "Corrected Value / Decision (edit me)"]
+    write_header_row(ws, headers)
+    for r, f in enumerate(sorted(_AI_FACTS, key=lambda f: (f.get("importance") != "high-stakes", -f.get("wrong", 0))), start=2):
+        row = [f["fact"], f.get("importance", ""), f.get("wrong", 0), f.get("models", ""),
+               "\n".join(f.get("pages_wrong", [])), "\n".join(f.get("pages_right", [])),
+               "NO" if f.get("right_value_nowhere") else "yes", f.get("what_to_do", ""), ""]
+        for c, val in enumerate(row, start=1):
+            cell = ws.cell(row=r, column=c, value=val)
+            cell.font = BODY_FONT
+            cell.border = THIN_BORDER
+            cell.alignment = Alignment(vertical="top", wrap_text=(c in (1, 5, 6, 8)))
+    auto_width(ws)
+    for col, w in (("A", 60), ("E", 60), ("F", 60), ("H", 50)):
+        ws.column_dimensions[col].width = w
+    add_table(ws, f"A1:{get_column_letter(len(headers))}{len(_AI_FACTS) + 1}", "AIErrorFactsTable")
+    log.info(f"  Tab 'AI Error Facts': {len(_AI_FACTS)} facts")
     return ws
 
 
@@ -1005,11 +1386,34 @@ def build_html(pages, menus, sim_data):
             "avg_time": round(float(p.get("avg_engagement_time",0) or 0), 1),
             "avg_spd":  _avg_sess_per_day(p.get("sessions_lifetime",0), p.get("date_created","")),
             "pageviews": p.get("pageviews_lifetime",0),
+            "old_views": p.get("pageviews_old_urls",0),
+            "views_recent": p.get("views_recent",0),
+            "views_year": p.get("views_year"),
+            "year_days": p.get("year_days",0),
+            "traffic_now": p.get("traffic_now",""),
+            "trend_pct": p.get("trend_pct",0),
+            "rate_now": p.get("rate_now",0),
+            "rate_hist": p.get("rate_hist",0),
+            "recent_days": p.get("recent_days",0),
+            "old_sess":  p.get("sessions_old_urls",0),
+            "old_src":   [x.get("path","") + " (" + format(x.get("views",0), ",") + ")" for x in p.get("old_url_sources",[])[:6]],
             "price_n":  p.get("price_n",0),
             "price_living": 1 if p.get("price_living") else 0,
             "price_tags": p.get("price_tags",""),
             "price_hits": [{"tag":m.get("tag",""),"text":m.get("text",""),"ctx":m.get("context","")[:200]}
                            for m in p.get("price_matches",[])[:25]],
+            "err_grade": p.get("err_grade",""),
+            "err_x":    1 if p.get("err_not_transfer") else 0,
+            "phone_unk": p.get("phone_unknown_n",0),
+            "suggest":  p.get("suggest",""),
+            "suggest_why": p.get("suggest_why",""),
+            "needs_review": 1 if p.get("needs_review") else 0,
+            "ai_cited": p.get("ai_cited", 0),
+            "ai_wrong": p.get("ai_wrong", 0),
+            "ai_rate":  p.get("ai_error_rate", 0),
+            "ai_facts": p.get("ai_facts_wrong", [])[:12],
+            "phone_hits": [{"n": m.get("normalized",""), "s": m.get("known_status",""), "k": m.get("known_name",""),
+                            "c": (m.get("context","") or "")[:200]} for m in p.get("phone_matches",[])[:12]],
             "artifact": is_artifact(p),
                 "image_urls":   p.get("image_urls", []),
                 "video_urls":   p.get("video_urls", []),
@@ -1085,7 +1489,43 @@ def build_html(pages, menus, sim_data):
     pair_json = _jsafe(pair_rows)
     nav_json  = _jsafe(nav_rows)
 
-    return _build_template(site_url, generated, ga_start, ga_end, inv_json, text_json, pair_json, nav_json), inv_json, text_json, pair_json, nav_json
+    # ── Data for the Prices / Phones / AI Facts tabs ──────────────
+    def _views(pg):
+        try:
+            return int(float(pg.get("pageviews_lifetime", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+    from urllib.parse import unquote as _unq, urlparse as _urlp
+    _pdfmap = {}
+    for pg in pages:
+        _lks = list(pg.get("internal_links", []) or []) + [l for l in (pg.get("external_links", []) or [])
+                                                          if "franketobeyjones" in str(l).lower()]
+        for lk in _lks:
+            if str(lk).lower().endswith(".pdf"):
+                _pdfmap.setdefault(str(lk).rstrip("/"), set()).add(pg.get("url", ""))
+    extra = {
+        "pdfs": [{"u": u, "f": _unq(_urlp(u).path.split("/")[-1]), "n": sorted(v)[:120]}
+                 for u, v in sorted(_pdfmap.items())],
+        "prices": [{"u": pg.get("url", ""), "t": pg.get("title", ""), "ty": pg.get("type", ""),
+                    "tag": m.get("tag", ""), "x": m.get("text", ""), "c": (m.get("context", "") or "")[:240],
+                    "v": _views(pg), "s": pg.get("suggest", "")}
+                   for pg in pages for m in pg.get("price_matches", [])],
+        "phones": [{"number": n.get("number", ""), "status": n.get("status", ""), "known_as": n.get("known_as", ""),
+                    "forwards_to": n.get("forwards_to", ""), "mentions": n.get("mentions", 0), "pages": n.get("pages", 0),
+                    "total_views": n.get("total_views", 0), "urls": n.get("urls", [])[:60], "ctx": n.get("contexts", [])[:3]}
+                   for n in _PHONE_NUMBERS],
+        "facts": [{"fact": f.get("fact", ""), "imp": f.get("importance", ""), "wrong": f.get("wrong", 0),
+                   "models": f.get("models", ""), "pw": f.get("pages_wrong", []), "pr": f.get("pages_right", []),
+                   "none": bool(f.get("right_value_nowhere")), "todo": f.get("what_to_do", "")}
+                  for f in _AI_FACTS],
+    }
+    extra_json = _jsafe(extra)
+    html = _build_template(site_url, generated, ga_start, ga_end, inv_json, text_json, pair_json, nav_json)
+    assert "__EXTRA__" in html
+    html = html.replace("__EXTRA__", extra_json, 1)
+    _rd = next((p.get("recent_days") for p in pages if p.get("recent_days")), None)
+    html = html.replace("__RECENT_DAYS__", str(_rd) if _rd else "recent")
+    return html, inv_json, text_json, pair_json, nav_json
 
 
 def _build_template(site_url, generated, ga_start, ga_end, inv_json, text_json, pair_json, nav_json):
@@ -1147,13 +1587,16 @@ select{padding:5px 8px;border:1px solid #ccc;border-radius:4px;font-size:12px;ba
 .ss-item.ss-info .ss-n{color:#27ae60}
 .ss-item.ss-art  .ss-n{color:#e67e22}
 /* table */
-#tbl-wrap{max-height:calc(100vh - 200px);overflow-y:auto;overflow-x:auto;border-radius:6px}
+#tbl-wrap{max-height:calc(100vh - 335px);overflow-y:auto;overflow-x:auto;border-radius:6px}
 table{border-collapse:collapse;width:100%;background:#fff;min-width:1000px}
 th{background:#1F3864;color:#fff;padding:7px 9px;text-align:left;font-size:11px;font-weight:bold;
    position:sticky;top:0;cursor:pointer;user-select:none;white-space:nowrap;z-index:2}
 th:hover{background:#2E75B6}
 td{padding:5px 8px;border-bottom:1px solid #eee;vertical-align:top;font-size:11px}
 tr:hover td{background:#f0f4ff!important}
+th.sortable{cursor:pointer;user-select:none}
+th.sortable:hover{background:#2c4a82}
+.sarrow{font-size:10px;margin-left:3px}
 tr.selected td{background:#dceeff!important}
 tr.kept-row td{background:#f0fff4!important}
 tr.dismissed-row{display:none}
@@ -1259,8 +1702,14 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
   <div class="tab" onclick="switchTab('similar',this)">🔄 Similar Pages <span class="tc" id="tc-sim">0</span></div>
   <div class="tab" onclick="switchTab('keeper',this)">✅ Keeper List <span class="tc" id="tc-keep">0</span></div>
   <div class="tab" onclick="switchTab('dismissed',this)">🗑 Dismissed <span class="tc" id="tc-dis">0</span></div>
+  <div class="tab" onclick="switchTab('notkept',this)">📤 Not Kept <span class="tc" id="tc-nk">0</span></div>
+  <div class="tab" onclick="switchTab('conflicts',this)">⚖ Conflicts <span class="tc" id="tc-cf">0</span></div>
   <div class="tab" onclick="switchTab('nav',this)">🗂 Navigation</div>
   <div class="tab" onclick="switchTab('remap',this)">🗺 Remap Helper</div>
+  <div class="tab" onclick="switchTab('prices',this)">💲 Prices <span class="tc" id="tc-pr">0</span></div>
+  <div class="tab" onclick="switchTab('phones',this)">☎ Phones <span class="tc" id="tc-ph">0</span></div>
+  <div class="tab" onclick="switchTab('aifacts',this)">🤖 AI Facts <span class="tc" id="tc-af">0</span></div>
+  <div class="tab" onclick="switchTab('pdfs',this)">📄 PDFs <span class="tc" id="tc-pd">0</span></div>
 </div>
 <div id="controls">
   <input type="text" id="search" placeholder="Search URLs, titles, text…" oninput="filterTable()" />
@@ -1292,8 +1741,51 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
     <button class="qf" id="qf-kept" onclick="quickFilter('kept')">⭐ Kept <span id="qfc-kept"></span></button>
     <button class="qf" id="qf-price" onclick="quickFilter('price')">💲 Has Price <span id="qfc-price"></span></button>
     <button class="qf" id="qf-living" onclick="quickFilter('living')">🏠 Living-Cost $ <span id="qfc-living"></span></button>
+    <button class="qf" id="qf-scut" onclick="quickFilter('scut')">✂ Suggest Cut <span id="qfc-scut"></span></button>
+    <button class="qf" id="qf-skeep" onclick="quickFilter('skeep')">✔ Suggest Keep <span id="qfc-skeep"></span></button>
+    <button class="qf" id="qf-sreview" onclick="quickFilter('sreview')">🔎 Needs Review <span id="qfc-sreview"></span></button>
+    <button class="qf" id="qf-unkphone" onclick="quickFilter('unkphone')">☎ Unknown Phone <span id="qfc-unkphone"></span></button>
+    <button class="qf" id="qf-aicited" onclick="quickFilter('aicited')">🤖 AI-cited <span id="qfc-aicited"></span></button>
+    <button class="qf" id="qf-sredirect" onclick="quickFilter('sredirect')">↪ Suggest Redirect <span id="qfc-sredirect"></span></button>
+    <button class="qf" id="qf-stopped" onclick="quickFilter('stopped')">⏹ Traffic Stopped <span id="qfc-stopped"></span></button>
+    <button class="qf" id="qf-quiet" onclick="quickFilter('quiet')">💤 Quiet lately <span id="qfc-quiet"></span></button>
+    <button class="qf" id="qf-fading" onclick="quickFilter('fading')">📉 Fading / Declining <span id="qfc-fading"></span></button>
+    <button class="qf" id="qf-active" onclick="quickFilter('active')">📈 Active <span id="qfc-active"></span></button>
   </span>
   <span id="row-count" style="margin-left:auto;font-size:11px;color:#666"></span>
+</div>
+<div id="kpibar" style="padding:6px 14px;background:#f4f7ff;border-bottom:1px solid #d6def5;font-size:12px;display:flex;flex-direction:column;gap:5px">
+  <div style="display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;background:#eaf8ee;border-radius:5px;padding:3px 8px">
+    <b style="color:#1e7a3a">✔ KEEP KPIs</b>
+    <span id="kpi-keep-controls" style="display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center"></span>
+    <label>Match <select id="kpi-kmode" onchange="kpiChanged()"><option value="any">ANY ticked</option><option value="all">ALL ticked</option></select></label>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;background:#fdeeea;border-radius:5px;padding:3px 8px">
+    <b style="color:#b3261e">✖ REMOVE KPIs</b>
+    <span id="kpi-remove-controls" style="display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center"></span>
+    <label>Match <select id="kpi-rmode" onchange="kpiChanged()"><option value="any">ANY ticked</option><option value="all">ALL ticked</option></select></label>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center">
+    <span style="color:#666">KPIs only filter - nothing is decided until you press a button.</span>
+    <span>Show:</span>
+    <select id="kpi-show" onchange="kpiChanged()" style="display:none">
+      <option value="auto">Auto (keep ticked: keep matches · remove ticked: remove matches · both: removable pages no keep KPI saves)</option>
+      <option value="km">Pages meeting the ticked KEEP KPIs</option>
+      <option value="km_not_rm">Keep matches with no remove KPI (clean keeps)</option>
+      <option value="rm">Pages meeting the ticked REMOVE KPIs</option>
+      <option value="rm_not_km">Remove matches that no keep KPI saves (safe to dismiss)</option>
+      <option value="both">Conflicts: meet a keep AND a remove KPI</option>
+      <option value="neither">Meet neither</option>
+      <option value="not_km">Do NOT meet the ticked keep KPIs</option></select>
+    <span id="kpi-seg" style="display:inline-flex;border:1px solid #99a;border-radius:5px;overflow:hidden"></span>
+    <button onclick="kpiSwap()" style="padding:2px 10px;cursor:pointer" title="Flip between the keep view and the remove view, keeping the same ticks">⇄ Swap keep / remove view</button>
+    <button onclick="bulkMark('keep')" style="padding:2px 10px;cursor:pointer" title="Marks every undecided page in the current view as Keep">✅ Keep all shown (undecided)</button>
+    <button onclick="bulkMark('dismiss')" style="padding:2px 10px;cursor:pointer" title="Marks every undecided page in the current view as Dismissed (they stay listed on the Not Kept tab)">🗑 Dismiss all shown (undecided)</button>
+    <button class="undo-btn" onclick="undoBulk()" style="padding:2px 10px;cursor:pointer;background:#fff7e0;border:1px solid #e0c060">↩ Undo last bulk action</button>
+    <label title="A page that meets any ticked KEEP KPI is never dismissed in bulk, whatever remove KPIs it also hits. Pages already marked Keep are never touched either way."><input type="checkbox" id="kpi-tie" checked onchange="kpiChanged()" /> 🤝 Tie goes to keeper</label>
+    <button onclick="dismissNotKept()" style="padding:2px 10px;cursor:pointer" title="Dismisses every page that is not on the Keep list. Kept pages are never touched. Undo is available.">🗑 Dismiss everything not kept</button>
+    <span id="kpi-summary" style="color:#223;font-weight:bold"></span>
+  </div>
 </div>
 </div><!-- #chrome -->
 
@@ -1333,6 +1825,8 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
     <button class="sbtn sbtn-keep" onclick="bulkKeep()">✅ Keep selected</button>
     <button class="sbtn sbtn-dismiss" onclick="bulkDismiss()">🗑 Dismiss selected</button>
     <button class="sbtn sbtn-clear" onclick="clearSel()">✕ Clear selection</button>
+    <button class="sbtn undo-btn" onclick="undoBulk()" style="background:#fff7e0;border:1px solid #e0c060">↩ Undo last bulk action</button>
+    <button class="sbtn" style="background:#eef;border:1px solid #99c" onclick="applySuggestions()" title="Mark every undecided page that has a Keep or Cut suggestion">✨ Apply suggestions</button>
   </div>
   <div id="tbl-wrap">
   <table>
@@ -1350,17 +1844,25 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
       <th onclick="sortInv(10)">Words ↕</th>
       <th onclick="sortInv(11)">Images ↕</th>
       <th onclick="sortInv(12)">Sessions """ + ga_start + """–""" + ga_end + """ ↕</th>
-      <th onclick="sortInv(13)">Engaged ↕</th>
-      <th onclick="sortInv(14)">Avg Time(s) ↕</th>
-      <th onclick="sortInv(15)" title="Views ÷ most-viewed post">Views % ↕</th>
-      <th onclick="sortInv(16)" title="Days published ÷ oldest post">Age % ↕</th>
+      <th onclick="sortInv(13)" title="Lifetime page views for this URL, including views recorded under old URLs that redirect here">Views (total) ↕</th>
+      <th onclick="sortInv(14)" title="Average engagement time per active user, from GA4">Time on site (s) ↕</th>
+      <th onclick="sortInv(15)" title="Views in the recent window (the last __RECENT_DAYS__ days) / views in the 12-month window">Recent / 12-mo views ↕</th>
+      <th onclick="sortInv(16)" title="Is the traffic still coming? Recent daily rate compared with the page's own historic daily rate">Traffic now ↕</th>
       <th onclick="sortInv(17)" title="Views per day since publish">Views/Day ↕</th>
       <th onclick="sortInv(18)" title="Percentile rank of Views/Day among posts">Blog Grade ↕</th>
       <th onclick="sortInv(19)">Diagnosis ↕</th>
-      <th onclick="sortInv(20)" title="Lifetime pageviews (GA4)">Pageviews ↕</th>
+      <th onclick="sortInv(20)" title="Views already included in Views (total) that were recorded under OLD URLs which redirect to this page">of which old-URL ↕</th>
       <th onclick="sortInv(21)" title="Price mentions found on the page">$ Mentions ↕</th>
       <th onclick="sortInv(22)" title="Has rent / community fee / care-level pricing">Living $ ↕</th>
       <th onclick="sortInv(23)">Price Tags ↕</th>
+      <th onclick="sortInv(24)" title="Worst grade from the pages-with-known-errors list">Error Grade ↕</th>
+      <th onclick="sortInv(25)" title="Marked x: not to be transferred, needs redirect">Not To Transfer ↕</th>
+      <th onclick="sortInv(26)" title="Phone numbers on the page that are not in the known-numbers sheet">Unknown Phone ↕</th>
+      <th onclick="sortInv(27)" title="Rule-based suggestion: Cut > Keep > Review">Suggested ↕</th>
+      <th onclick="sortInv(28)">Why ↕</th>
+      <th onclick="sortInv(29)" title="How many AI answers cited this page (AI accuracy report)">AI Cited ↕</th>
+      <th onclick="sortInv(30)" title="Wrong statements the AI assistants made that trace to this page">AI Wrong ↕</th>
+      <th onclick="sortInv(31)" title="Share of this page's statements that were wrong">AI Err % ↕</th>
     </tr></thead>
     <tbody id="inv-body"></tbody>
   </table>
@@ -1382,10 +1884,119 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
   </div>
 </div>
 
+<!-- CONFLICTS -->
+<div id="panel-conflicts" class="panel">
+  <div style="margin-bottom:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>Pages that meet both a keep KPI and a remove KPI</b>
+    <select id="cf-state" onchange="renderConflicts()"><option value="open">Unresolved only</option><option value="all">All conflicts</option></select>
+    <input id="cf-q" placeholder="Search page or title…" oninput="renderConflicts()" style="width:220px" />
+    <button onclick="cfBulk('keep')" style="padding:2px 10px;cursor:pointer">✅ Keep all unresolved shown</button>
+    <button onclick="cfBulk('dismiss')" style="padding:2px 10px;cursor:pointer">🗑 Dismiss all unresolved shown</button>
+    <span id="cf-count" style="font-size:11px;color:#666"></span>
+  </div>
+  <p style="font-size:11px;color:#555;margin:0 0 6px"><span id="cf-ticks"></span><br>Last step of the clean-up: after the bulk Keep / Dismiss passes, settle the pages the KPIs disagree about. Press <b>Keep</b> or <b>Dismiss</b> on each row (press the lit button again to undo). The two columns show which keep KPIs and which remove KPIs the page hit.</p>
+  <div style="max-height:calc(100vh - 250px);overflow:auto"><table><thead><tr>
+    <th>Decide</th><th class="sortable" data-t="cf" data-k="page" onclick="sortBy('cf','page')">Page<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="keepk" onclick="sortBy('cf','keepk')" style="color:#9be7b0">Keep KPIs met<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="remk" onclick="sortBy('cf','remk')" style="color:#ffb4a8">Remove KPIs met<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="views" onclick="sortBy('cf','views')">Views (whole export)<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="year" onclick="sortBy('cf','year')">Last 12 mo<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="traffic" onclick="sortBy('cf','traffic')">Traffic now<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="modified" onclick="sortBy('cf','modified')">Modified<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="money" onclick="sortBy('cf','money')">$<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="suggest" onclick="sortBy('cf','suggest')">Suggested<span class="sarrow"></span></th><th class="sortable" data-t="cf" data-k="state" onclick="sortBy('cf','state')">Decision<span class="sarrow"></span></th>
+  </tr></thead><tbody id="cf-body"></tbody></table></div>
+</div>
+
+<!-- NOT KEPT -->
+<div id="panel-notkept" class="panel">
+  <div style="margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>Everything that is not marked Keep</b>
+    <select id="nk-state" onchange="renderNotKept()"><option value="">Undecided + Dismissed</option><option value="undecided">Undecided only</option><option value="dismissed">Dismissed only</option></select>
+    <select id="nk-type" onchange="renderNotKept()"><option value="">All types</option><option>page</option><option>post</option></select>
+    <input id="nk-q" placeholder="Search page, title or note…" oninput="renderNotKept()" style="width:240px" />
+    <span id="nk-count" style="font-size:11px;color:#666"></span>
+    <button onclick="dismissNotKept()" style="padding:2px 10px;cursor:pointer" title="Moves every undecided page here to Dismissed. Kept pages are never touched.">🗑 Dismiss everything not kept</button>
+  </div>
+  <p style="font-size:11px;color:#555;margin:0 0 6px">Clean-up view: scan what is being left behind and press <b>✅ Keep</b> on anything that should be moved back. Nothing here is deleted - pages that stay off the Keep list are the ones to redirect or retire.</p>
+  <div style="max-height:calc(100vh - 230px);overflow:auto"><table><thead><tr>
+    <th></th><th class="sortable" data-t="nk" data-k="page" onclick="sortBy('nk','page')">Page<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="type" onclick="sortBy('nk','type')">Type<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="views" onclick="sortBy('nk','views')">Views (whole export)<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="year" onclick="sortBy('nk','year')">Last 12 mo<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="recent" onclick="sortBy('nk','recent')">Recent window<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="traffic" onclick="sortBy('nk','traffic')">Traffic now<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="modified" onclick="sortBy('nk','modified')">Modified<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="money" onclick="sortBy('nk','money')">$<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="suggest" onclick="sortBy('nk','suggest')">Suggested<span class="sarrow"></span></th><th class="sortable" data-t="nk" data-k="state" onclick="sortBy('nk','state')">State<span class="sarrow"></span></th><th>Redirect to (new path)</th><th class="sortable" data-t="nk" data-k="note" onclick="sortBy('nk','note')">Note / why<span class="sarrow"></span></th>
+  </tr></thead><tbody id="nk-body"></tbody></table></div>
+</div>
+
+<!-- PDFS -->
+<div id="panel-pdfs" class="panel">
+  <div style="margin-bottom:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>PDFs linked from the old site</b>
+    <select id="pd-dec" onchange="renderPdfs()"><option value="">Any decision</option><option>Undecided</option><option>Carry over</option><option>Drop</option></select>
+    <select id="pd-use" onchange="renderPdfs()"><option value="">Linked from anywhere</option><option value="kept">Linked from a kept page</option><option value="nokept">Not linked from any kept page</option></select>
+    <input id="pd-q" placeholder="Search file, path, note…" oninput="renderPdfs()" style="width:230px" />
+    <button onclick="pdDropUnused()" style="padding:2px 10px;cursor:pointer" title="Marks every undecided PDF that no kept page links to as Drop">🗑 Drop undecided PDFs no kept page links to</button>
+    <button onclick="pdUndo()" style="padding:2px 10px;cursor:pointer;background:#fff7e0;border:1px solid #e0c060">↩ Undo last bulk drop</button>
+    <button onclick="exportPdfCsv()" style="padding:2px 10px;cursor:pointer">&darr; Export PDF decisions CSV</button>
+    <span id="pd-count" style="font-size:11px;color:#666"></span>
+  </div>
+  <p style="font-size:11px;color:#555;margin:0 0 6px">Pages linking = how many pages on the old site link to the PDF; Kept pages = how many of those you have marked Keep. Typing a <b>target path</b> marks the PDF Carry over and adds a "page needed" entry (with this PDF as its source) in the Remap Helper. No traffic or date data exists for PDFs.</p>
+  <div style="max-height:calc(100vh - 250px);overflow:auto"><table><thead><tr>
+    <th class="sortable" data-t="pd" data-k="state" onclick="sortBy('pd','state')">Decide<span class="sarrow"></span></th>
+    <th class="sortable" data-t="pd" data-k="file" onclick="sortBy('pd','file')">File<span class="sarrow"></span></th>
+    <th class="sortable" data-t="pd" data-k="pages" onclick="sortBy('pd','pages')">Pages linking<span class="sarrow"></span></th>
+    <th class="sortable" data-t="pd" data-k="kept" onclick="sortBy('pd','kept')">Kept pages<span class="sarrow"></span></th>
+    <th>Linked from</th>
+    <th class="sortable" data-t="pd" data-k="target" onclick="sortBy('pd','target')">Target path (page needed)<span class="sarrow"></span></th>
+    <th class="sortable" data-t="pd" data-k="note" onclick="sortBy('pd','note')">Note<span class="sarrow"></span></th>
+  </tr></thead><tbody id="pd-body"></tbody></table></div>
+</div>
+
+<!-- PRICES -->
+<div id="panel-prices" class="panel">
+  <div style="margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>Every price mention</b>
+    <select id="pr-tag" onchange="renderPrices()"><option value="">All tags</option></select>
+    <select id="pr-sug" onchange="renderPrices()"><option value="">Any suggestion</option><option>Cut</option><option>Keep</option><option>Review</option><option value="none">No suggestion</option></select>
+    <input id="pr-q" placeholder="Search amount, context, page…" oninput="renderPrices()" style="width:260px" />
+    <span id="pr-count" style="font-size:11px;color:#666"></span>
+    <span style="font-size:11px;color:#888">Click a page to open its details; ↗ opens the page itself.</span>
+  </div>
+  <div style="max-height:calc(100vh - 210px);overflow:auto"><table><thead><tr>
+    <th class="sortable" data-t="pr" data-k="tag" onclick="sortBy('pr','tag')">Tag<span class="sarrow"></span></th><th class="sortable" data-t="pr" data-k="amount" onclick="sortBy('pr','amount')">Amount<span class="sarrow"></span></th><th class="sortable" data-t="pr" data-k="ctx" onclick="sortBy('pr','ctx')">Context<span class="sarrow"></span></th><th class="sortable" data-t="pr" data-k="page" onclick="sortBy('pr','page')">Page<span class="sarrow"></span></th><th class="sortable" data-t="pr" data-k="suggest" onclick="sortBy('pr','suggest')">Suggested<span class="sarrow"></span></th><th class="sortable" data-t="pr" data-k="views" onclick="sortBy('pr','views')">Page views<span class="sarrow"></span></th>
+  </tr></thead><tbody id="pr-body"></tbody></table></div>
+</div>
+
+<!-- PHONES -->
+<div id="panel-phones" class="panel">
+  <div style="margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>Phone numbers on the site</b>
+    <select id="ph-st" onchange="renderPhones()"><option value="">All numbers</option><option value="UNKNOWN" selected>Unknown only (the call list)</option><option value="known">Known only</option></select>
+    <input id="ph-q" placeholder="Search number, name, page…" oninput="renderPhones()" style="width:240px" />
+    <span id="ph-count" style="font-size:11px;color:#666"></span>
+    <button onclick="exportPhones()" style="padding:3px 10px;cursor:pointer">⬇ Export phone list (CSV)</button>
+    <span style="font-size:11px;color:#888">Who/What, Action and New number are saved in this browser as you type; export to keep a copy.</span>
+  </div>
+  <div style="max-height:calc(100vh - 210px);overflow:auto"><table><thead><tr>
+    <th class="sortable" data-t="ph" data-k="number" onclick="sortBy('ph','number')">Number<span class="sarrow"></span></th><th class="sortable" data-t="ph" data-k="status" onclick="sortBy('ph','status')">Status<span class="sarrow"></span></th><th class="sortable" data-t="ph" data-k="known" onclick="sortBy('ph','known')">Known as / forwards to<span class="sarrow"></span></th><th class="sortable" data-t="ph" data-k="mentions" onclick="sortBy('ph','mentions')">Mentions<span class="sarrow"></span></th><th class="sortable" data-t="ph" data-k="pages" onclick="sortBy('ph','pages')">Pages<span class="sarrow"></span></th><th class="sortable" data-t="ph" data-k="views" onclick="sortBy('ph','views')">Page views<span class="sarrow"></span></th><th>Where it appears</th>
+    <th class="sortable" data-t="ph" data-k="who" onclick="sortBy('ph','who')">Who / what is this<span class="sarrow"></span></th><th class="sortable" data-t="ph" data-k="action" onclick="sortBy('ph','action')">Action<span class="sarrow"></span></th><th class="sortable" data-t="ph" data-k="new" onclick="sortBy('ph','new')">New number<span class="sarrow"></span></th>
+  </tr></thead><tbody id="ph-body"></tbody></table></div>
+</div>
+
+<!-- AI FACTS -->
+<div id="panel-aifacts" class="panel">
+  <div style="margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>Facts the AI assistants got wrong (corrections key)</b>
+    <span id="af-count" style="font-size:11px;color:#666"></span>
+    <button onclick="exportFacts()" style="padding:3px 10px;cursor:pointer">⬇ Export corrections (CSV)</button>
+    <span style="font-size:11px;color:#888">Type the corrected value or decision; it is saved in this browser as you type.</span>
+  </div>
+  <div style="max-height:calc(100vh - 210px);overflow:auto"><table><thead><tr>
+    <th class="sortable" data-t="af" data-k="imp" onclick="sortBy('af','imp')">Importance<span class="sarrow"></span></th><th class="sortable" data-t="af" data-k="fact" onclick="sortBy('af','fact')">Key fact (answer key)<span class="sarrow"></span></th><th class="sortable" data-t="af" data-k="wrong" onclick="sortBy('af','wrong')">Wrong<span class="sarrow"></span></th><th>Pages showing a WRONG value</th><th>Pages showing the RIGHT value</th><th>What to do</th><th>Corrected value / decision</th>
+  </tr></thead><tbody id="af-body"></tbody></table></div>
+</div>
+
 <!-- KEEPER LIST -->
 <div id="panel-keeper" class="panel">
-  <p style="font-size:11px;color:#555;margin-bottom:10px">Pages you've marked ✅ Keep. These will be recreated in the new site.</p>
-  <div id="keeper-grid" class="decision-grid"></div>
+  <p style="font-size:11px;color:#555;margin-bottom:10px">Pages you've marked ✅ Keep. These will be recreated in the new site.
+    <button onclick="clearKeepMarks()" style="margin-left:10px;padding:2px 10px;cursor:pointer" title="Removes every Keep mark; dismissals and notes stay">↺ Clear all Keep marks</button>
+    <button class="undo-btn" onclick="undoBulk()" style="margin-left:6px;padding:2px 10px;cursor:pointer;background:#fff7e0;border:1px solid #e0c060">↩ Undo last bulk action</button></p>
+  <div style="margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <select id="kp-type" onchange="renderKeepers()"><option value="">All types</option><option>page</option><option>post</option></select>
+    <input id="kp-q" placeholder="Search page, title or note…" oninput="renderKeepers()" style="width:240px" />
+    <span id="kp-count" style="font-size:11px;color:#666"></span>
+  </div>
+  <div id="keeper-grid" style="max-height:calc(100vh - 250px);overflow:auto"><table><thead><tr>
+    <th>Move</th><th class="sortable" data-t="kp" data-k="page" onclick="sortBy('kp','page')">Page<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="type" onclick="sortBy('kp','type')">Type<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="views" onclick="sortBy('kp','views')">Views (whole export)<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="year" onclick="sortBy('kp','year')">Last 12 mo<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="recent" onclick="sortBy('kp','recent')">Recent window<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="traffic" onclick="sortBy('kp','traffic')">Traffic now<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="modified" onclick="sortBy('kp','modified')">Modified<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="money" onclick="sortBy('kp','money')">$<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="suggest" onclick="sortBy('kp','suggest')">Suggested<span class="sarrow"></span></th><th class="sortable" data-t="kp" data-k="note" onclick="sortBy('kp','note')">Note<span class="sarrow"></span></th>
+  </tr></thead><tbody id="kp-body"></tbody></table></div>
   <p id="keeper-empty" style="color:#888;padding:20px;text-align:center">No pages kept yet. Use the ✅ buttons in URL Inventory.</p>
 </div>
 
@@ -1443,6 +2054,13 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
   <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center">
     <button class="sbtn sbtn-keep" onclick="exportHtaccess()">&darr; Export .htaccess (301s)</button>
     <button class="sbtn sbtn-dismiss" onclick="exportWpRedirection()">&darr; Export WP Redirection CSV</button>
+    <button class="sbtn" onclick="exportNavCsv()" title="The navigation tree in the order shown: order, depth, old path, new path, title, kind (kept / page needed / missing parent)">&darr; Export navigation map CSV</button>
+    <span style="display:inline-flex;gap:4px;align-items:center;background:#fff8e1;border:1px solid #f0c060;border-radius:4px;padding:2px 6px">Add <b>page needed</b>:
+      <input id="nav-add-path" placeholder="/living-options/memory-care" style="width:200px" />
+      <input id="nav-add-title" placeholder="Title (optional)" style="width:150px" />
+      <input id="nav-add-src" placeholder="Source PDF URL or path (optional)" style="width:230px" title="If this page will be built from a PDF, the PDF's current URL or path. Old links to the PDF will be pointed at this page." />
+      <button onclick="navAddNeeded()" style="cursor:pointer;padding:1px 8px">+ Add</button></span>
+    <button class="sbtn" onclick="exportRemapCsv()" title="Every page with a new path set (kept or not): old URL, old path, new path, status, title, note. This is the file the link scan will read.">&darr; Export full remap CSV</button>
     <span id="remap-summary" style="font-size:11px;color:#888"></span>
   </div>
   <div id="remap-tree" style="background:#fff;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.08);overflow:hidden"></div>
@@ -1462,6 +2080,7 @@ const INV = """ + inv_json + """;
 const TEXT = """ + text_json + """;
 const PAIR = """ + pair_json + """;
 const NAV = """ + nav_json + """;
+const EXTRA = __EXTRA__;
 
 // ── Persistence ──────────────────────────────────────────────
 const LS = 'ftj-audit-v2';
@@ -1484,7 +2103,7 @@ function setDismissed(url,v){
   persist(); refreshDecisionLists(); renderInventory(INV_F);
 }
 function saveNote(ta){ getD(ta.dataset.url).note=ta.value; persist(); }
-function clearAll(){ if(!confirm('Clear ALL decisions? Cannot undo.')) return; D={}; localStorage.removeItem(LS); persist(); renderInventory(INV_F); refreshDecisionLists(); }
+function clearAll(){ if(!confirm('Clear ALL decisions? (Undo is available right afterwards.)')) return; snapD('Clear all decisions'); D={}; localStorage.removeItem(LS); persist(); renderInventory(INV_F); refreshDecisionLists(); }
 
 function updateCounts(){
   const kept=Object.values(D).filter(d=>d.kept).length;
@@ -1494,14 +2113,17 @@ function updateCounts(){
   document.getElementById('tc-keep').textContent=kept;
   document.getElementById('tc-dis').textContent=dis;
   document.getElementById('bbar-count').textContent=kept+' kept · '+dis+' dismissed';
+  if(typeof cfBadge==='function') cfBadge();
+  const _nk=document.getElementById('tc-nk'); if(_nk) _nk.textContent=INV.filter(r=>!r.artifact&&r.status==='publish'&&!(D[r.url]||{}).kept).length;
 }
 
 // ── Export / Import ──────────────────────────────────────────
 function exportKept(){
+  const vis=new Set(INV_F.map(x=>x.url));
   const rows=[['URL','Title','Type','Status','Words','Sessions LT','Note','Pageviews LT','Price Mentions','Living-Cost $']];
   INV.forEach(r=>{
     const d=D[r.url]||{};
-    if(d.kept || SELECTED.has(r.url)) rows.push([r.url,r.title,r.type,r.status,r.words,r.sess_lt,d.note||'',r.pageviews||0,r.price_n||0,r.price_living?'YES':'']);
+    if(d.kept || (SELECTED.has(r.url)&&vis.has(r.url))) rows.push([r.url,r.title,r.type,r.status,r.words,r.sess_lt,d.note||'',r.pageviews||0,r.price_n||0,r.price_living?'YES':'']);
   });
   dlCsv(rows,'ftj_keeper_list.csv');
 }
@@ -1535,14 +2157,67 @@ function showDismissed(){
 
 // ── Selection ────────────────────────────────────────────────
 let SELECTED=new Set();
-function selAll(v){ INV_F.forEach(r=>{ if(v) SELECTED.add(r.url); else SELECTED.delete(r.url); }); renderInventory(INV_F); }
+// ── Undo for bulk actions: a snapshot of all decisions is saved before each one ──
+const LSU = LS+'-undo';
+function snapD(label){
+  try{ const arr=JSON.parse(localStorage.getItem(LSU)||'[]'); arr.push({label:label,t:Date.now(),D:JSON.parse(JSON.stringify(D))});
+       while(arr.length>10) arr.shift(); localStorage.setItem(LSU,JSON.stringify(arr)); }catch(e){}
+  undoLabel();
+}
+function undoLabel(){
+  let arr=[]; try{ arr=JSON.parse(localStorage.getItem(LSU)||'[]'); }catch(e){}
+  const txt=arr.length?('↩ Undo: '+arr[arr.length-1].label):'↩ Undo last bulk action';
+  document.querySelectorAll('.undo-btn').forEach(b=>{ b.textContent=txt; b.disabled=!arr.length; b.style.opacity=arr.length?1:.5; });
+}
+function undoBulk(){
+  let arr=[]; try{ arr=JSON.parse(localStorage.getItem(LSU)||'[]'); }catch(e){}
+  if(!arr.length){ alert('Nothing to undo.'); return; }
+  const snap=arr[arr.length-1];
+  if(!confirm('Undo "'+snap.label+'"?\\n\\nEvery decision goes back to how it was just before that action.')) return;
+  arr.pop(); try{ localStorage.setItem(LSU,JSON.stringify(arr)); }catch(e){}
+  D=snap.D; persist(); refreshDecisionLists(); renderInventory(INV_F);
+  if(currentPanel==='notkept') renderNotKept(); if(currentPanel==='conflicts') renderConflicts();
+  undoLabel();
+}
+function clearKeepMarks(){
+  const n=Object.values(D).filter(d=>d.kept).length;
+  if(!n){ alert('No pages are marked Keep.'); return; }
+  if(!confirm('Remove the Keep mark from all '+n+' kept pages?\\n\\nDismissed pages and notes are not touched. You can press Undo afterwards.')) return;
+  snapD('Clear all Keep marks ('+n+')');
+  Object.keys(D).forEach(u=>{ delete D[u].kept; });
+  persist(); refreshDecisionLists(); renderInventory(INV_F);
+}
+// Selection is scoped to what is on screen: the rows of the current view, minus dismissed rows (which are hidden).
+function shownRows(){ return INV_F.filter(r=>!(D[r.url]||{}).dismissed); }
+function selAll(v){ SELECTED.clear(); if(v) shownRows().forEach(r=>SELECTED.add(r.url)); renderInventory(INV_F); }
+function pruneSel(rows){ const ok=new Set(rows.filter(r=>!(D[r.url]||{}).dismissed).map(r=>r.url)); [...SELECTED].forEach(u=>{ if(!ok.has(u)) SELECTED.delete(u); }); }
 function toggleSel(url){ if(SELECTED.has(url)) SELECTED.delete(url); else SELECTED.add(url); updateSelBar(); }
 function clearSel(){ SELECTED.clear(); renderInventory(INV_F); }
-function bulkKeep(){ SELECTED.forEach(url=>{ getD(url).kept=true; delete getD(url).dismissed; }); persist(); SELECTED.clear(); renderInventory(INV_F); refreshDecisionLists(); }
-function bulkDismiss(){ SELECTED.forEach(url=>{ getD(url).dismissed=true; delete getD(url).kept; }); persist(); SELECTED.clear(); renderInventory(INV_F); refreshDecisionLists(); }
+function selVisible(){ return shownRows().filter(r=>SELECTED.has(r.url)); }
+function selBulk(kind){
+  const rows=selVisible();
+  if(!rows.length){ alert('None of the selected pages are in the current view.'); return; }
+  const hidden=SELECTED.size-rows.length;
+  if(!confirm((kind==='keep'?'Keep ':'Dismiss ')+rows.length+' selected page'+(rows.length===1?'':'s')+' in the current view?'+(hidden>0?'\\n\\n'+hidden+' other selected page'+(hidden===1?' is':'s are')+' hidden by your filters and will NOT be touched (Clear selection resets them).':''))) return;
+  snapD((kind==='keep'?'Keep':'Dismiss')+' selected ('+rows.length+')');
+  rows.forEach(r=>{ const x=getD(r.url); if(kind==='keep'){ x.kept=true; delete x.dismissed; } else { x.dismissed=true; delete x.kept; } SELECTED.delete(r.url); });
+  persist(); renderInventory(INV_F); refreshDecisionLists();
+}
+function bulkKeep(){ selBulk('keep'); }
+function applySuggestions(){
+  const rows=INV.filter(r=>!r.artifact&&(r.suggest==='Keep'||r.suggest==='Cut')&&!((D[r.url]||{}).kept||(D[r.url]||{}).dismissed));
+  if(!rows.length){ alert('No undecided pages have a Keep or Cut suggestion.'); return; }
+  const k=rows.filter(r=>r.suggest==='Keep').length, c=rows.length-k;
+  if(!confirm('Apply suggestions to '+rows.length+' undecided pages?\\n\\n  Keep: '+k+'\\n  Cut (moves to Dismissed): '+c+'\\n\\nPages you already marked Keep/Dismiss are not touched. "Review" and "Redirect" suggestions are left for you.')) return;
+  snapD('Apply suggestions ('+rows.length+')');
+  rows.forEach(r=>{ const d=getD(r.url); if(r.suggest==='Keep'){ d.kept=true; delete d.dismissed; } else { d.dismissed=true; delete d.kept; } });
+  persist(); refreshDecisionLists(); renderInventory(INV_F);
+}
+function bulkDismiss(){ selBulk('dismiss'); }
 function updateSelBar(){
-  const sel=INV_F.filter(r=>SELECTED.has(r.url));
-  document.getElementById('sel-n').textContent=sel.length;
+  const sr=shownRows(), sel=sr.filter(r=>SELECTED.has(r.url));
+  const allBox=document.getElementById('sel-all'); if(allBox) allBox.checked=sr.length>0&&sel.length===sr.length;
+  document.getElementById('sel-n').textContent=sel.length+(SELECTED.size>sel.length?' (+'+(SELECTED.size-sel.length)+' hidden by filters)':'');
   document.getElementById('sel-sess').textContent=fmt(sel.reduce((s,r)=>s+(r.sess_lt||0),0));
 }
 
@@ -1568,7 +2243,12 @@ function openDrawer(row, tr){
   const lnk=document.getElementById('d-url'); lnk.href=row.url; lnk.textContent=row.url;
   document.getElementById('dmeta').innerHTML=
     `<span>Status: ${badge(row.status)}</span><span>Words: ${fmt(row.words)}</span>`+
-    `<span>Sessions: ${fmt(row.sess_lt)}</span><span>Created: ${row.created||'—'}</span><span>Modified: ${row.modified||'—'}</span>`;
+    `<span>Sessions: ${fmt(row.sess_lt)}</span><span>Created: ${row.created||'—'}</span><span>Modified: ${row.modified||'—'}</span>`+
+    `<span>Views (lifetime): <b>${fmt(row.pageviews)}</b>${row.old_views?' (incl. '+fmt(row.old_views)+' from old URLs: '+row.old_src.join(', ')+')':''}</span>`+
+    (row.traffic_now?`<span>Traffic now: <b>${row.traffic_now}</b> — ${fmt(row.views_recent)} views in the last ${row.recent_days} days (${row.rate_now}/day)${row.year_days?', '+fmt(row.views_year)+' in the last '+row.year_days+' days':''}, vs ${row.rate_hist}/day historically (${row.trend_pct}%)</span>`:'')+
+    (row.suggest?`<span>Suggested: <b>${row.suggest}</b> — ${row.suggest_why}</span>`:'')+
+    (row.err_grade?`<span>Errors list: ${row.err_grade}${row.err_x?' · marked x (not to transfer)':''}</span>`:'')+
+    (row.ai_cited?`<span>AI: cited by ${row.ai_cited} answers · ${row.ai_wrong} wrong (${row.ai_rate}%)</span>`:'');
 
   // ── Media section ────────────────────────────────────────────
   const imgs  = (row.image_urls  || []).filter(Boolean);
@@ -1592,10 +2272,18 @@ function openDrawer(row, tr){
   }
   document.getElementById('dmedia').innerHTML = mediaHtml;
   const hits = row.price_hits || [];
-  document.getElementById('dprice').innerHTML = hits.length
+  let prHtml = hits.length
     ? '<div class="dm-label">💲 Price mentions ('+row.price_n+(row.price_n>hits.length?', first '+hits.length+' shown':'')+')</div>'
       + hits.map(h=>'<div style="font-size:12px;margin:3px 0"><b>'+h.text+'</b> <span style="background:#eef;border-radius:3px;padding:0 4px;font-size:10px">'+h.tag+'</span> <span style="color:#555">…'+h.ctx.replace(/</g,'&lt;')+'…</span></div>').join('')
     : '';
+  const af = row.ai_facts || [];
+  if(af.length) prHtml += '<div class="dm-label">🤖 Facts this page gets wrong (AI accuracy report)</div>'
+    + af.map(f=>'<div style="font-size:12px;margin:3px 0">• '+f.replace(/</g,'&lt;')+'</div>').join('');
+  const ph = row.phone_hits || [];
+  if(ph.length) prHtml += '<div class="dm-label">☎ Phone numbers on this page ('+ph.length+')</div>'
+    + ph.map(h=>'<div style="font-size:12px;margin:3px 0"><b>'+hx(h.n)+'</b> <span style="background:'+(h.s==='UNKNOWN'?'#fde8e8':'#eaf7ee')+';border-radius:3px;padding:0 4px;font-size:10px">'+hx(h.s)+'</span>'
+      +(h.k?' <i>'+hx(h.k)+'</i>':'')+' <span style="color:#555">…'+hx(h.c)+'…</span></div>').join('');
+  document.getElementById('dprice').innerHTML = prHtml;
 
   const ta=document.getElementById('d-note-ta'); ta.dataset.url=row.url; ta.value=(D[row.url]||{}).note||'';
   document.getElementById('dbody').textContent=TEXT[row.url]||'(no text extracted for this page)';
@@ -1634,17 +2322,25 @@ function renderInventory(rows){
       <td>${fmt(r.words)}</td>
       <td>${fmt(r.images)}</td>
       <td>${fmt(r.sess_lt)}</td>
-      <td>${fmt(r.engaged)}</td>
+      <td style="font-weight:bold">${fmt(r.pageviews)}</td>
       <td>${r.avg_time>0?r.avg_time:'—'}</td>
-      <td>${r.b_views!=null?r.b_views+'%':'—'}</td>
-      <td>${r.b_age!=null?r.b_age+'%':'—'}</td>
+      <td style="white-space:nowrap">${r.traffic_now?fmt(r.views_recent)+(r.views_year!=null?' <span style="color:#999">/ '+fmt(r.views_year)+'</span>':''):''}</td>
+      <td style="white-space:nowrap;font-weight:bold;color:${({'Active':'#27ae60','Trickle':'#777','Declining':'#d97706','Quiet':'#7c3aed','Fading':'#c2410c','Stopped':'#c0392b','New':'#2563eb','No traffic':'#999'})[r.traffic_now]||'#555'}" title="${r.traffic_now?(r.rate_now+'/day now vs '+r.rate_hist+'/day historically ('+r.trend_pct+'%)'):''}">${r.traffic_now||''}</td>
       <td>${r.b_vpd!=null?r.b_vpd:'—'}</td>
       <td style="white-space:nowrap;font-weight:bold">${r.b_grade?r.b_grade+' <small style="color:#aaa;font-weight:normal">'+r.b_score+'</small>':'—'}</td>
       <td style="white-space:nowrap;font-size:11px">${r.b_diag||'—'}</td>
-      <td>${fmt(r.pageviews)}</td>
+      <td style="color:#777">${r.old_views?('+'+fmt(r.old_views)):''}</td>
       <td>${r.price_n||'—'}</td>
       <td style="text-align:center">${r.price_living?'🏠':''}</td>
       <td style="white-space:nowrap;font-size:11px">${r.price_tags||''}</td>
+      <td style="text-align:center;font-weight:bold;color:${r.err_grade==='red'?'#c0392b':r.err_grade==='orange'?'#d97706':'#27ae60'}">${r.err_grade||''}</td>
+      <td style="text-align:center;font-weight:bold">${r.err_x?'x':''}</td>
+      <td style="text-align:center">${r.phone_unk?('☎ '+r.phone_unk):''}</td>
+      <td style="white-space:nowrap;font-weight:bold;color:${r.suggest==='Cut'?'#c0392b':r.suggest==='Redirect'?'#2563eb':r.suggest==='Keep'?'#27ae60':'#b45309'}">${r.suggest||''}</td>
+      <td style="font-size:11px;min-width:220px">${r.suggest_why||''}</td>
+      <td style="text-align:center">${r.ai_cited||''}</td>
+      <td style="text-align:center;font-weight:bold;color:${r.ai_wrong>10?'#c0392b':r.ai_wrong>0?'#d97706':'#555'}">${r.ai_wrong||''}</td>
+      <td style="text-align:center">${r.ai_rate?r.ai_rate+'%':''}</td>
     </tr>`;
   }).join('');
   document.getElementById('row-count').textContent=rows.length+' rows';
@@ -1669,13 +2365,7 @@ function refreshDecisionLists(){
   const dis=INV.filter(r=>(D[r.url]||{}).dismissed);
   const kGrid=document.getElementById('keeper-grid');
   const dGrid=document.getElementById('dismissed-grid');
-  kGrid.innerHTML=kept.map(r=>`<div class="dec-card">
-    <div class="dc-title">${r.title||'(no title)'}</div>
-    <div class="dc-url"><a href="${r.url}" target="_blank">${r.url}</a></div>
-    <div style="font-size:10px;color:#666;margin-top:3px">${fmt(r.sess_lt)} sessions · ${fmt(r.words)} words</div>
-    ${(D[r.url]||{}).note?`<div class="dc-note">📝 ${D[r.url].note}</div>`:''}
-    <button class="dc-undo" data-url="${r.url}" onclick="setKept(this.dataset.url,false)">↩ Undo</button>
-  </div>`).join('');
+  renderKeepers();
   dGrid.innerHTML=dis.map(r=>`<div class="dec-card dis">
     <div class="dc-title">${r.title||'(no title)'}</div>
     <div class="dc-url"><a href="${r.url}" target="_blank">${r.url}</a></div>
@@ -1762,63 +2452,146 @@ function renderSitemap(){
 }
 
 // ── Remap Helper ─────────────────────────────────────────────
-const REMAPS={};
-function setRemap(url,val){ REMAPS[url]=val.trim(); }
-function renderRemap(){
-  const host=new URL(INV[0]&&INV[0].url||location.href).origin;
+const LSR=LS+'-remap';
+const REMAPS=(function(){ try{ return JSON.parse(localStorage.getItem(LSR)||'{}')||{}; }catch(e){ return {}; } })();
+function saveRemaps(){ try{ localStorage.setItem(LSR,JSON.stringify(REMAPS)); }catch(e){} }
+function setRemap(url,val){ val=val.trim(); if(val) REMAPS[url]=val; else delete REMAPS[url]; saveRemaps(); }
+function remapStatus(r){ const d=D[r.url]||{}; return d.kept?'kept':d.dismissed?'dismissed':'undecided'; }
+function exportRemapCsv(){
+  const rows=[['old_url','old_path','new_path','status','title','note']];
+  INV.forEach(r=>{ const np=REMAPS[r.url]; if(!np) return;
+    let op=''; try{ op=new URL(r.url).pathname; }catch(e){}
+    rows.push([r.url,op,np,remapStatus(r),r.title||'',(D[r.url]||{}).note||'']); });
+  NAVX.needed.forEach(n=>{ if(n.src) rows.push([n.src,'',n.path,'pdf source',n.title||'','Page built from this PDF']); });
+  if(rows.length<=1){ alert('No remaps set yet.'); return; }
+  dlCsv(rows,'ftj_remap_map.csv');
+}
+// order + "page needed" placeholders for the navigation tree are saved in the browser
+const LSNAVX=LS+'-nav';
+const NAVX=(function(){ try{ const x=JSON.parse(localStorage.getItem(LSNAVX)||'{}')||{}; return {needed:x.needed||[], order:x.order||{}, sort:x.sort||null}; }catch(e){ return {needed:[],order:{},sort:null}; } })();
+function saveNav(){ try{ localStorage.setItem(LSNAVX,JSON.stringify(NAVX)); }catch(e){} }
+function navPathOf(u){ try{ return new URL(u).pathname.replace(/[/]$/,'')||'/'; }catch(e){ return u; } }
+function navEff(r){
+  let n=(REMAPS[r.url]||'').trim().toLowerCase();
+  if(!n) return navPathOf(r.url);
+  if(n.charAt(0)!=='/') n='/'+n;
+  return n.replace(/[/]+$/,'')||'/';
+}
+function navParent(p){ const parts=p.split('/').filter(Boolean); return parts.length>1?'/'+parts.slice(0,-1).join('/'):''; }
+function navTree(){
   const kept=INV.filter(r=>(D[r.url]||{}).kept);
+  const byPath={}; kept.forEach(r=>{ byPath[navEff(r)]=r; });
+  const needed={}; NAVX.needed.forEach(n=>{ if(!byPath[n.path]) needed[n.path]=n; });
+  const known=new Set(Object.keys(byPath).concat(Object.keys(needed)));
+  const missing=new Set();
+  known.forEach(p=>{ const parts=p.split('/').filter(Boolean); for(let i=1;i<parts.length;i++){ const par='/'+parts.slice(0,i).join('/'); if(!known.has(par)) missing.add(par); } });
+  const kids={};
+  new Set(Array.from(known).concat(Array.from(missing))).forEach(p=>{ const par=navParent(p); (kids[par]=kids[par]||[]).push(p); });
+  const rank=p=>NAVX.order[p]!=null?NAVX.order[p]:1e6;
+  const sk=NAVX.sort;
+  const keyOf=p=>{ const r=byPath[p]; if(!sk) return 0;
+    if(sk.k==='url') return p;
+    if(sk.k==='new') return r?(REMAPS[r.url]?navEff(r):''):'';
+    if(sk.k==='sess') return r?(+r.sess_lt||0):0; return 0; };
+  const sibs=par=>(kids[par]||[]).slice().sort((a,b)=>{
+    if(sk){ const x=keyOf(a), y=keyOf(b); if(x!==y) return (x<y?-1:1)*sk.dir; return a<b?-1:1; }
+    return rank(a)-rank(b)||(a<b?-1:1); });
+  const out=[];
+  (function walk(par,depth){ sibs(par).forEach(p=>{ out.push({p:p,depth:depth,r:byPath[p],need:needed[p],missing:!byPath[p]&&!needed[p]}); walk(p,depth+1); }); })('',0);
+  return {out:out, sibs:sibs, keptN:kept.length, missingN:missing.size};
+}
+function navSort(k){
+  const c=NAVX.sort;
+  if(!c||c.k!==k) NAVX.sort={k:k,dir:1}; else if(c.dir===1) NAVX.sort={k:k,dir:-1}; else NAVX.sort=null;
+  saveNav(); renderRemap();
+}
+function navMove(p,dir){
+  const arr=navTree().sibs(navParent(p)); const i=arr.indexOf(p), j=i+dir;
+  if(NAVX.sort){ NAVX.sort=null; }
+  if(i<0||j<0||j>=arr.length) return;
+  arr.forEach((q,k)=>{ NAVX.order[q]=k; });
+  const t=NAVX.order[arr[i]]; NAVX.order[arr[i]]=NAVX.order[arr[j]]; NAVX.order[arr[j]]=t;
+  saveNav(); renderRemap();
+}
+function navAddNeeded(){
+  let p=(document.getElementById('nav-add-path').value||'').trim().toLowerCase();
+  const title=(document.getElementById('nav-add-title').value||'').trim();
+  if(!p){ alert('Type the path the new page will live at, e.g. /living-options/memory-care'); return; }
+  if(p.charAt(0)!=='/') p='/'+p;
+  p=p.replace(/[/]+$/,'')||'/';
+  if(NAVX.needed.some(n=>n.path===p)){ alert('A "page needed" entry already exists at '+p); return; }
+  const src=(document.getElementById('nav-add-src').value||'').trim();
+  NAVX.needed.push({path:p,title:title,src:src});
+  if(src){ (PD[src]=PD[src]||{}).target=p; if(!PD[src].d) PD[src].d='carry'; savePD(); }
+  document.getElementById('nav-add-path').value=''; document.getElementById('nav-add-title').value=''; document.getElementById('nav-add-src').value='';
+  saveNav(); renderRemap();
+}
+function navEditNeeded(el){
+  const p=el.dataset.p, f=el.dataset.f, n=NAVX.needed.find(q=>q.path===p); if(!n) return;
+  let v=(el.value||'').trim();
+  if(f==='title'){ n.title=v; }
+  else if(f==='src'){
+    const old=n.src; n.src=v;                 // keep the PDFs tab in step with this entry
+    if(old&&PD[old]&&PD[old].target===p) delete PD[old].target;
+    if(v){ (PD[v]=PD[v]||{}).target=p; if(!PD[v].d) PD[v].d='carry'; }
+    savePD();
+  }
+  else if(f==='path'){
+    v=v.toLowerCase(); if(v&&v.charAt(0)!=='/') v='/'+v; v=v.replace(/[/]+$/,'')||'/';
+    if(!el.value.trim()){ renderRemap(); return; }
+    if(v!==p){
+      if(NAVX.needed.some(q=>q.path===v)){ alert('Another page-needed entry already uses '+v+'.'); renderRemap(); return; }
+      if(INV.some(r=>(D[r.url]||{}).kept&&navEff(r)===v)){ alert('A kept page already lives at '+v+'.'); renderRemap(); return; }
+      if(NAVX.order[p]!=null){ NAVX.order[v]=NAVX.order[p]; delete NAVX.order[p]; }
+      if(n.src&&PD[n.src]&&PD[n.src].target===p){ PD[n.src].target=v; savePD(); }
+      n.path=v;
+    }
+  }
+  saveNav(); renderRemap();
+}
+function navDelNeeded(p){ NAVX.needed=NAVX.needed.filter(n=>n.path!==p); saveNav(); renderRemap(); }
+function remapSummary(){
+  const t=navTree(); const el=document.getElementById('remap-summary'); if(!el) return;
+  el.textContent=t.keptN+' kept pages · '+NAVX.needed.length+' page(s) needed · '+t.missingN+' missing parents · '+Object.values(REMAPS).filter(v=>v).length+' remaps set';
+}
+function exportNavCsv(){
+  const t=navTree(); const rows=[['order','depth','old_path','new_path','title','kind','source_pdf']];
+  t.out.forEach((x,i)=>{ rows.push([i+1,x.depth,x.r?navPathOf(x.r.url):x.p,(x.r&&REMAPS[x.r.url])||'',x.r?(x.r.title||''):(x.need?x.need.title:''),x.r?'kept':x.need?'page needed':'missing parent',(x.need&&x.need.src)||'']); });
+  if(rows.length<=1){ alert('The navigation list is empty.'); return; }
+  dlCsv(rows,'ftj_navigation_map.csv');
+}
+function renderRemap(){
   const el=document.getElementById('remap-tree');
   const empty=document.getElementById('remap-empty');
-  if(!kept.length){ el.style.display='none'; empty.style.display=''; return; }
+  const t=navTree();
+  if(!t.out.length){ el.style.display='none'; empty.style.display=''; remapSummary(); return; }
   el.style.display=''; empty.style.display='none';
-  // Build path→row map for kept pages
-  const keptByPath={};
-  kept.forEach(r=>{ try{ const p=new URL(r.url).pathname.replace(/\/$/,'')||'/'; keptByPath[p]=r; }catch(e){} });
-  // Find missing parent paths within kept set
-  const keptPaths=new Set(Object.keys(keptByPath));
-  const missingPaths=new Set();
-  keptPaths.forEach(p=>{
-    const parts=p.split('/').filter(Boolean);
-    for(let i=1;i<parts.length;i++){
-      const parent='/'+parts.slice(0,i).join('/');
-      if(!keptPaths.has(parent)&&parent!=='/') missingPaths.add(parent);
+  remapSummary();
+  const hd=k=>NAVX.sort&&NAVX.sort.k===k?(NAVX.sort.dir===1?' ▲':' ▼'):'';
+  const header='<div style="display:flex;align-items:center;gap:8px;padding:6px 8px;background:#1F3864;color:#fff;font-size:11px;font-weight:bold">'
+    +'<span style="width:52px" title="Use the arrows to move a row by hand. Clicking a heading sorts and replaces the hand order on screen">Order</span>'
+    +'<span style="flex:1;cursor:pointer" data-k="url" onclick="navSort(this.dataset.k)" title="Sort A-Z, then Z-A, then back to your hand order">Current URL / Path'+hd('url')+'</span>'
+    +'<span style="width:300px;cursor:pointer" data-k="new" onclick="navSort(this.dataset.k)" title="Sort by new path">New path (leave blank = keep as-is)'+hd('new')+'</span>'
+    +'<span style="width:80px;text-align:right;cursor:pointer" data-k="sess" onclick="navSort(this.dataset.k)" title="Sort by sessions">Sessions'+hd('sess')+'</span></div>';
+  const arrows=p=>'<span style="width:52px;flex-shrink:0;white-space:nowrap"><button data-p="'+hx(p)+'" onclick="navMove(this.dataset.p,-1)" style="cursor:pointer;padding:0 5px" title="Move up among its siblings">▲</button><button data-p="'+hx(p)+'" onclick="navMove(this.dataset.p,1)" style="cursor:pointer;padding:0 5px" title="Move down among its siblings">▼</button></span>';
+  const rows=t.out.map(x=>{
+    const pad='padding-left:'+(8+x.depth*20)+'px';
+    const tick=x.depth>0?'<span style="color:#bbb;margin-right:4px;flex-shrink:0">└─</span>':'';
+    if(x.missing){
+      return '<div class="remap-node missing" style="'+pad+'">'+arrows(x.p)+tick+'<span style="flex:1;color:#e74c3c">⚠ <b>'+hx(x.p)+'</b> <small>(no page here — needed as parent)</small></span>'
+        +'<span style="width:300px;font-size:10px;color:#e74c3c">Create this page in new site, or use Add page needed above</span><span style="width:80px"></span></div>';
     }
-  });
-  // All paths sorted
-  const allNodes=[...keptPaths,...missingPaths].sort();
-  const totalRemaps=Object.values(REMAPS).filter(v=>v).length;
-  document.getElementById('remap-summary').textContent=`${kept.length} kept pages · ${missingPaths.size} missing parents · ${totalRemaps} remaps set`;
-  // Render header row
-  const header=`<div style="display:flex;align-items:center;gap:8px;padding:6px 8px;background:#1F3864;color:#fff;font-size:11px;font-weight:bold">
-    <span style="flex:1">Current URL / Path</span>
-    <span style="width:300px">New path (leave blank = keep as-is)</span>
-    <span style="width:80px;text-align:right">Sessions</span>
-  </div>`;
-  const rows=allNodes.map(p=>{
-    const r=keptByPath[p];
-    const missing=missingPaths.has(p);
-    const depth=p.split('/').filter(Boolean).length;
-    const esc=p.replace(/"/g,'&quot;');
-    if(missing){
-      return `<div class="remap-node missing" style="padding-left:${8+depth*20}px">
-        ${depth>0?'<span style="color:#e74c3c;margin-right:4px;flex-shrink:0">└─</span>':''}
-        <span style="flex:1;color:#e74c3c">⚠ <b>${p}</b> <small>(no page here — needed as parent)</small></span>
-        <span style="width:300px;font-size:10px;color:#e74c3c">Create this page in new site</span>
-        <span style="width:80px"></span>
-      </div>`;
+    if(x.need){
+      return '<div class="remap-node" style="'+pad+';background:#fff8e1;border-left:3px solid #f0a020">'+arrows(x.p)+tick+'<span style="flex:1;display:flex;gap:4px;flex-wrap:wrap;align-items:center"><span style="color:#b45309;white-space:nowrap;font-weight:bold">(page needed)</span>'
+          +'<input data-p="'+hx(x.p)+'" data-f="title" value="'+hx(x.need.title||'')+'" placeholder="Title" onchange="navEditNeeded(this)" style="width:170px" title="Edit the title" />'
+          +'<input data-p="'+hx(x.p)+'" data-f="path" value="'+hx(x.p)+'" placeholder="/path" onchange="navEditNeeded(this)" style="width:230px;font-family:monospace" title="Edit the path this page will live at" />'
+          +'<input data-p="'+hx(x.p)+'" data-f="src" value="'+hx(x.need.src||'')+'" placeholder="Source PDF URL or path (optional)" onchange="navEditNeeded(this)" style="width:230px" title="Add or change the PDF this page is built from" /></span>'
+        +'<span style="width:300px"><button data-p="'+hx(x.p)+'" onclick="navDelNeeded(this.dataset.p)" style="cursor:pointer;padding:1px 8px">✕ Remove</button></span><span style="width:80px"></span></div>';
     }
-    const cur=REMAPS[r.url]||'';
-    return `<div class="remap-node kept" style="padding-left:${8+depth*20}px">
-      ${depth>0?'<span style="color:#bbb;margin-right:4px;flex-shrink:0">└─</span>':''}
-      <span style="flex:1;min-width:0">
-        <a href="${r.url}" target="_blank" style="font-weight:${depth===0?'bold':'normal'};font-size:11px">${r.title||p.split('/').pop()||'/'}</a>
-        <span class="remap-orig">${p}</span>
-      </span>
-      <input class="remap-slug" placeholder="${p}" value="${cur}"
-        data-url="${r.url.replace(/"/g,'&quot;')}"
-        oninput="setRemap(this.dataset.url,this.value);document.getElementById('remap-summary').textContent='${kept.length} kept · ${missingPaths.size} missing · '+(Object.values(REMAPS).filter(v=>v).length)+' remaps set'" />
-      <span style="width:80px;text-align:right;font-size:11px;color:#27ae60">${fmt(r.sess_lt)}</span>
-    </div>`;
+    const r=x.r, cur=REMAPS[r.url]||'';
+    return '<div class="remap-node kept" style="'+pad+'">'+arrows(x.p)+tick+'<span style="flex:1;min-width:0"><a href="'+hx(r.url)+'" target="_blank" style="font-weight:'+(x.depth===0?'bold':'normal')+';font-size:11px">'+hx(r.title||x.p.split('/').pop()||'/')+'</a> <span class="remap-orig">'+hx(navPathOf(r.url))+'</span>'+(x.p!==navPathOf(r.url)?' <span style="color:#1F3864;font-size:10px">→ '+hx(x.p)+'</span>':'')+'</span>'
+      +'<input class="remap-slug" placeholder="'+hx(navPathOf(r.url))+'" value="'+hx(cur)+'" data-url="'+hx(r.url)+'" oninput="setRemap(this.dataset.url,this.value);remapSummary()" onchange="renderRemap()" title="Type the new path, then press Enter or click away: the page moves to its new place in the tree" />'
+      +'<span style="width:80px;text-align:right;font-size:11px;color:#27ae60">'+fmt(r.sess_lt)+'</span></div>';
   });
   el.innerHTML=header+rows.join('');
 }
@@ -1828,7 +2601,7 @@ function exportHtaccess(){
     const d=D[r.url]||{};
     const newPath=REMAPS[r.url]||'';
     if(!newPath) return;
-    try{ const old=new URL(r.url).pathname; lines.push(`Redirect 301 ${old} ${newPath}`); }catch(e){}
+    try{ const old=new URL(r.url).pathname; if(old.replace(/[/]+$/,'').toLowerCase()===newPath.replace(/[/]+$/,'').toLowerCase()) return; lines.push(`Redirect 301 ${old} ${newPath}`); }catch(e){}
   });
   if(lines.length<=3){ alert('No remaps set yet. Fill in new paths in the table first.'); return; }
   const a=document.createElement('a'); a.href='data:text/plain;charset=utf-8,'+encodeURIComponent(lines.join('\\n'));
@@ -1839,7 +2612,7 @@ function exportWpRedirection(){
   INV.forEach(r=>{
     const newPath=REMAPS[r.url]||'';
     if(!newPath) return;
-    try{ const old=new URL(r.url).pathname; rows.push([old,newPath,'0','10']); }catch(e){}
+    try{ const old=new URL(r.url).pathname; if(old.replace(/[/]+$/,'').toLowerCase()===newPath.replace(/[/]+$/,'').toLowerCase()) return; rows.push([old,newPath,'0','10']); }catch(e){}
   });
   if(rows.length<=1){ alert('No remaps set yet. Fill in new paths in the table first.'); return; }
   dlCsv(rows,'ftj_wp_redirection.csv');
@@ -1847,6 +2620,256 @@ function exportWpRedirection(){
 
 // ── Filter ───────────────────────────────────────────────────
 let sortCol=-1, sortAsc=true, currentPanel='inventory';
+// ── KPIs: toggles that FILTER the inventory (nothing is decided until you press Keep/Dismiss) ──
+const LSK = LS+'-kpi2';
+const _RD=(INV.find(r=>r.recent_days)||{}).recent_days, _YD=(INV.find(r=>r.year_days)||{}).year_days;
+const KPI_KEEP=[
+  {id:'mod',  pre:'🔵🟢 Modified in the last 6 months (blue + green dates)', post:'', s:'modified in the last 6 months',
+     test:r=>{ const c=dageCls(r.modified); return c==='da0'||c==='da1'; }},
+  {id:'yr',   pre:'More than', num:100, post:'views in the last '+(_YD||'12-month')+' days', s:'views in the 12-month window',
+     test:(r,n)=>r.views_year!=null&&r.views_year>n},
+  {id:'rec',  pre:'At least', num:50, post:'views in the last '+(_RD||'recent')+' days', s:'views in the recent window',
+     test:(r,n)=>!!r.traffic_now&&r.views_recent>=n},
+  {id:'life', pre:'More than', num:1000, post:'views since """ + ga_start + """ (whole export, about 4.8 years)', s:'views over the whole export',
+     test:(r,n)=>r.pageviews>n},
+  {id:'kany', pre:'💲 Has any $ mention', post:'', s:'has a $ mention', test:r=>r.price_n>0},
+  {id:'kliv', pre:'💲 Has a living-cost $ (rent / community fee / care level)', post:'', s:'has a living-cost $', test:r=>!!r.price_living}
+];
+const KPI_REMOVE=[
+  {id:'dred', pre:'🔴 Modified 18-24 months ago (red)', post:'', s:'modified red', test:r=>dageCls(r.modified)==='da4'},
+  {id:'dgry', pre:'⚪ Modified 24+ months ago (grey)', post:'', s:'modified grey', test:r=>dageCls(r.modified)==='da5'},
+  {id:'dyel', pre:'🟡 Modified 6-12 months ago (yellow)', post:'', s:'modified yellow', test:r=>dageCls(r.modified)==='da2'},
+  {id:'dora', pre:'🟠 Modified 12-18 months ago (orange)', post:'', s:'modified orange', test:r=>dageCls(r.modified)==='da3'},
+  {id:'tfad', pre:'Traffic Fading', post:'', s:'traffic fading', test:r=>r.traffic_now==='Fading'},
+  {id:'tdec', pre:'Traffic Declining', post:'', s:'traffic declining', test:r=>r.traffic_now==='Declining'},
+  {id:'ttri', pre:'Traffic Trickle (under 1 view a day)', post:'', s:'traffic trickle', test:r=>r.traffic_now==='Trickle'},
+  {id:'rany', pre:'💲 Has any $ mention', post:'', s:'has a $ mention', test:r=>r.price_n>0},
+  {id:'roth', pre:'💲 Has $ mentions but none are living-cost (events, donations, other)', post:'', s:'has only non-living-cost $', test:r=>r.price_n>0&&!r.price_living}
+];
+function kpiBox(list,pf){
+  return list.map(k=>'<label style="white-space:nowrap"><input type="checkbox" id="'+pf+'-'+k.id+'" onchange="kpiChanged()" /> '+k.pre+' '
+    +(k.num!=null?'<input type="number" id="'+pf+'n-'+k.id+'" value="'+k.num+'" min="0" style="width:64px" oninput="kpiChanged()" />':'')
+    +' '+k.post+' <span id="'+pf+'c-'+k.id+'" style="color:#2563eb"></span></label>').join('');
+}
+function kpiBuild(){
+  const kb=document.getElementById('kpi-keep-controls'), rb=document.getElementById('kpi-remove-controls'); if(!kb||!rb) return;
+  kb.innerHTML=kpiBox(KPI_KEEP,'kk'); rb.innerHTML=kpiBox(KPI_REMOVE,'kr');
+  try{
+    const st=JSON.parse(localStorage.getItem(LSK)||'{}');
+    [[KPI_KEEP,'kk','keep'],[KPI_REMOVE,'kr','remove']].forEach(([list,pf,grp])=>list.forEach(k=>{
+      const v=(st[grp]||{})[k.id]; if(!v) return;
+      document.getElementById(pf+'-'+k.id).checked=!!v.on;
+      if(k.num!=null&&v.n!=null) document.getElementById(pf+'n-'+k.id).value=v.n; }));
+    if(st.kmode) document.getElementById('kpi-kmode').value=st.kmode;
+    if(st.rmode) document.getElementById('kpi-rmode').value=st.rmode;
+    if(st.show) document.getElementById('kpi-show').value=st.show;
+    if(st.tie!=null) document.getElementById('kpi-tie').checked=!!st.tie;
+  }catch(e){}
+}
+function kpiState(){
+  const st={kmode:document.getElementById('kpi-kmode').value, rmode:document.getElementById('kpi-rmode').value,
+            show:document.getElementById('kpi-show').value, tie:document.getElementById('kpi-tie').checked, keep:{}, remove:{}};
+  KPI_KEEP.forEach(k=>{ st.keep[k.id]={on:document.getElementById('kk-'+k.id).checked, n:k.num!=null?+document.getElementById('kkn-'+k.id).value:null}; });
+  KPI_REMOVE.forEach(k=>{ st.remove[k.id]={on:document.getElementById('kr-'+k.id).checked, n:null}; });
+  return st;
+}
+function kpiChanged(){ try{ localStorage.setItem(LSK, JSON.stringify(kpiState())); }catch(e){} filterTable(); cfBadge(); }
+const KPI_SEG=[['auto','Auto'],['km','Keep matches'],['km_not_rm','Clean keeps'],['rm','Remove matches'],['rm_not_km','Safe to dismiss'],['both','Conflicts'],['neither','Neither'],['not_km','Not keep']];
+function kpiSegRender(){
+  const st=kpiState(), eff=kpiShowMode(st);
+  document.getElementById('kpi-seg').innerHTML=KPI_SEG.map(([v,l])=>{
+    const on=(st.show===v), isEff=(st.show==='auto'&&v!=='auto'&&eff===v);
+    return '<button data-v="'+v+'" onclick="kpiSetShow(this.dataset.v)" style="border:0;border-right:1px solid #ccd;padding:3px 9px;cursor:pointer;background:'+(on?'#1f3864':isEff?'#cfdcf7':'#fff')+';color:'+(on?'#fff':'#223')+'">'+l+'</button>';
+  }).join('');
+}
+function kpiSetShow(v){ document.getElementById('kpi-show').value=v; kpiChanged(); }
+function kpiSwap(){ const eff=kpiShowMode(kpiState()); document.getElementById('kpi-show').value=(eff==='km')?'rm':'km'; kpiChanged(); }
+function kpiSets(r,st){
+  const ka=KPI_KEEP.filter(k=>st.keep[k.id].on), ra=KPI_REMOVE.filter(k=>st.remove[k.id].on);
+  const run=(list,grp,mode)=>{ if(!list.length) return false; const f=k=>k.test(r,grp[k.id].n); return mode==='all'?list.every(f):list.some(f); };
+  return {ka:ka.length, ra:ra.length, km:run(ka,st.keep,st.kmode), rm:run(ra,st.remove,st.rmode)};
+}
+function kpiShowMode(st){
+  const ka=KPI_KEEP.some(k=>st.keep[k.id].on), ra=KPI_REMOVE.some(k=>st.remove[k.id].on);
+  return st.show!=='auto'?st.show:(ka&&ra?'rm_not_km':ka?'km':'rm');
+}
+function kpiMatch(r,st){
+  const {ka,ra,km,rm}=kpiSets(r,st);
+  if(!ka&&!ra) return true;
+  if(r.artifact) return false;                 // plugin entries (bold-timeline) are never judged by the KPIs
+  const isKept=!!(D[r.url]||{}).kept;          // pages already on the Keep list never appear in a removal view
+  switch(kpiShowMode(st)){
+    case 'km': return km; case 'km_not_rm': return km&&!rm;
+    case 'rm': return !isKept&&rm&&!(st.tie&&km);
+    case 'rm_not_km': return !isKept&&rm&&!km;
+    case 'both': return km&&rm;
+    case 'neither': return !isKept&&!km&&!rm;
+    case 'not_km': return !isKept&&!km;
+  }
+  return true;
+}
+const KPI_DESC={km:'meeting the ticked KEEP KPIs', km_not_rm:'meeting a ticked KEEP KPI and no ticked REMOVE KPI (clean keeps)', rm:'meeting the ticked REMOVE KPIs', rm_not_km:'meeting a ticked REMOVE KPI that no ticked KEEP KPI saves',
+  both:'meeting a keep AND a remove KPI (conflicts)', neither:'meeting neither', not_km:'NOT meeting the ticked KEEP KPIs'};
+function kpiSummary(shown){
+  const st=kpiState(), base=INV.filter(r=>!r.artifact&&r.status==='publish');
+  KPI_KEEP.forEach(k=>{ const el=document.getElementById('kkc-'+k.id); if(el) el.textContent='('+base.filter(r=>k.test(r,st.keep[k.id].n)).length+')'; });
+  KPI_REMOVE.forEach(k=>{ const el=document.getElementById('krc-'+k.id); if(el) el.textContent='('+base.filter(r=>k.test(r,st.remove[k.id].n)).length+')'; });
+  const ka=KPI_KEEP.filter(k=>st.keep[k.id].on).length, ra=KPI_REMOVE.filter(k=>st.remove[k.id].on).length;
+  let msg=(ka||ra)?(shown+' of '+INV.length+' pages shown: '+KPI_DESC[kpiShowMode(st)]):'no KPI ticked - showing everything';
+  if(ka&&ra){ const c=base.filter(r=>{ const x=kpiSets(r,st); return x.km&&x.rm; }).length; msg+=' · '+c+' page'+(c===1?'':'s')+' meet both a keep and a remove KPI'; }
+  if(['rm','rm_not_km','neither','not_km'].indexOf(kpiShowMode(st))>=0){ const nk=base.filter(r=>(D[r.url]||{}).kept).length; if(nk) msg+=' · '+nk+' kept page'+(nk===1?'':'s')+' never shown in this view'; }
+  if(st.tie&&ka&&ra) msg+=' · tie goes to keeper';
+  document.getElementById('kpi-summary').textContent=msg;
+  kpiSegRender();
+}
+function kpiTicked(st){
+  return KPI_KEEP.filter(k=>st.keep[k.id].on).map(k=>'keep: '+k.s).concat(KPI_REMOVE.filter(k=>st.remove[k.id].on).map(k=>'remove: '+k.s)).join(', ');
+}
+function bulkMark(kind){
+  const st=kpiState();
+  let rows=INV_F.filter(r=>!r.artifact&&!((D[r.url]||{}).kept||(D[r.url]||{}).dismissed));
+  let protectedN=0;
+  if(kind==='dismiss'&&st.tie){ const safe=rows.filter(r=>!kpiSets(r,st).km); protectedN=rows.length-safe.length; rows=safe; }
+  if(!rows.length){ alert('No undecided pages to '+(kind==='keep'?'keep':'dismiss')+' in the current view.'+(protectedN?' ('+protectedN+' skipped because they meet a keep KPI - tie goes to keeper.)':'')); return; }
+  const what=kind==='keep'?'KEEP':'DISMISS';
+  if(!confirm('Mark '+rows.length+' undecided pages in the current view as '+what+'?\\n\\nView: '+KPI_DESC[kpiShowMode(st)]+(protectedN?'\\n\\n'+protectedN+' page'+(protectedN===1?'':'s')+' left alone because they meet a ticked KEEP KPI (tie goes to keeper).':'')+'\\n\\nPages already marked Keep or Dismiss are not touched.'+(kind==='keep'?'':' Dismissed pages stay on the Not Kept tab, where each one can be moved back to Keep.'))) return;
+  const why=kpiTicked(st);
+  snapD((kind==='keep'?'Keep':'Dismiss')+' all shown ('+rows.length+')');
+  rows.forEach(r=>{ const x=getD(r.url);
+    if(kind==='keep'){ x.kept=true; delete x.dismissed; } else { x.dismissed=true; delete x.kept; }
+    if(!x.note&&why) x.note=(kind==='keep'?'Kept':'Dismissed')+' by KPI view ('+why+')'; });
+  persist(); refreshDecisionLists(); renderInventory(INV_F);
+}
+function dismissNotKept(){
+  const st=kpiState();
+  const pub=INV.filter(r=>!r.artifact&&r.status==='publish');
+  const kept=pub.filter(r=>(D[r.url]||{}).kept).length;
+  const rows=pub.filter(r=>!((D[r.url]||{}).kept||(D[r.url]||{}).dismissed));
+  if(!kept){ alert('No pages are marked Keep yet, so nothing is protected - this would dismiss every page. Mark your keepers first.'); return; }
+  if(!rows.length){ alert('Every page is already either kept or dismissed.'); return; }
+  const meet=rows.filter(r=>kpiSets(r,st).km).length;
+  if(!confirm('Dismiss '+rows.length+' pages that are not on the Keep list?\\n\\n'+kept+' kept pages are not touched.'+(meet?'\\n\\n'+meet+' of the pages to be dismissed meet a ticked KEEP KPI but are not marked Keep. Cancel and use Keep all shown first if they should stay.':'')+'\\n\\nThey go to the Dismissed list and stay on the Not Kept tab. Undo is available right afterwards.')) return;
+  snapD('Dismiss everything not kept ('+rows.length+')');
+  rows.forEach(r=>{ const x=getD(r.url); x.dismissed=true; delete x.kept; if(!x.note) x.note='Dismissed: not on the Keep list'; });
+  persist(); refreshDecisionLists(); renderInventory(INV_F);
+  if(currentPanel==='notkept') renderNotKept();
+}
+
+// ── Conflicts tab: pages that meet a ticked KEEP KPI and a ticked REMOVE KPI - decide each one ──
+function kpiWhy(r,st){
+  return {keep:KPI_KEEP.filter(k=>st.keep[k.id].on&&k.test(r,st.keep[k.id].n)).map(k=>k.s),
+          remove:KPI_REMOVE.filter(k=>st.remove[k.id].on&&k.test(r,st.remove[k.id].n)).map(k=>k.s)};
+}
+function cfAll(){
+  if(!document.getElementById('kk-mod')) return [];
+  const st=kpiState();
+  return INV.filter(r=>!r.artifact&&r.status==='publish').filter(r=>{ const x=kpiSets(r,st); return x.km&&x.rm; });
+}
+function cfBadge(){ const el=document.getElementById('tc-cf'); if(el) el.textContent=cfAll().length; }
+function cfRows(){
+  _cfSt=kpiState();
+  const st=document.getElementById('cf-state').value, q=(document.getElementById('cf-q').value||'').toLowerCase();
+  let rows=cfAll();
+  if(st==='open') rows=rows.filter(r=>!((D[r.url]||{}).kept||(D[r.url]||{}).dismissed));
+  if(q) rows=rows.filter(r=>(r.url+' '+r.title).toLowerCase().indexOf(q)>=0);
+  rows=applySort(rows,'cf');
+  return rows;
+}
+function renderConflicts(){
+  markSort('cf');
+  const st=kpiState(), all=cfAll(), rows=cfRows();
+  const decided=all.filter(r=>(D[r.url]||{}).kept||(D[r.url]||{}).dismissed).length;
+  document.getElementById('cf-count').textContent=rows.length+' shown · '+all.length+' conflicts in total · '+decided+' resolved';
+  const t=kpiTicked(st);
+  document.getElementById('cf-ticks').textContent=t?('KPIs ticked on the URL Inventory tab: '+t):'No KPIs are ticked - tick at least one KEEP and one REMOVE KPI on the URL Inventory tab.';
+  const seg=(u,kind,on)=>'<button data-u="'+hx(u)+'" data-k="'+kind+'" onclick="cfSet(this.dataset.u,this.dataset.k)" style="border:1px solid #bbb;padding:2px 9px;cursor:pointer;background:'+(on?(kind==='keep'?'#27ae60':'#c0392b'):'#fff')+';color:'+(on?'#fff':'#333')+'">'+(kind==='keep'?'Keep':'Dismiss')+'</button>';
+  document.getElementById('cf-body').innerHTML=rows.slice(0,1500).map(r=>{
+    const d=D[r.url]||{}, w=kpiWhy(r,st);
+    return '<tr><td style="white-space:nowrap"><span style="display:inline-flex">'+seg(r.url,'keep',!!d.kept)+seg(r.url,'dismiss',!!d.dismissed)+'</span></td>'
+      +'<td style="max-width:340px"><a href="#" data-u="'+hx(r.url)+'" onclick="openByUrl(this.dataset.u);return false">'+hx(shortPath(r.url))+'</a> <a href="'+hx(r.url)+'" target="_blank">↗</a><div style="color:#888">'+hx(r.title)+'</div></td>'
+      +'<td style="color:#1e7a3a">'+w.keep.map(hx).join('<br>')+'</td><td style="color:#b3261e">'+w.remove.map(hx).join('<br>')+'</td>'
+      +'<td style="text-align:right">'+fmt(r.pageviews)+'</td><td style="text-align:right">'+(r.views_year!=null?fmt(r.views_year):'')+'</td><td>'+hx(r.traffic_now||'')+'</td>'
+      +'<td>'+dcell(r.modified)+'</td><td style="text-align:center">'+(r.price_n||'')+'</td><td>'+hx(r.suggest||'')+'</td><td>'+(d.kept?'<b style="color:#27ae60">Kept</b>':d.dismissed?'<b style="color:#c0392b">Dismissed</b>':'Undecided')+'</td></tr>';
+  }).join('');
+}
+function cfSet(url,kind){
+  const x=getD(url);
+  if(kind==='keep'){ if(x.kept) delete x.kept; else { x.kept=true; delete x.dismissed; } }
+  else { if(x.dismissed) delete x.dismissed; else { x.dismissed=true; delete x.kept; } }
+  persist(); refreshDecisionLists(); renderConflicts();
+}
+function cfBulk(kind){
+  if(kind==='dismiss'&&kpiState().tie){ alert('"Tie goes to keeper" is on, and every page here meets a keep KPI, so bulk-dismissing them is blocked. Untick Tie goes to keeper, or press Dismiss on individual rows.'); return; }
+  const rows=cfRows().filter(r=>!((D[r.url]||{}).kept||(D[r.url]||{}).dismissed));
+  if(!rows.length){ alert('No unresolved conflicts in the current view.'); return; }
+  if(!confirm('Mark '+rows.length+' unresolved conflicts as '+(kind==='keep'?'KEEP':'DISMISS')+'?\\n\\nYou can still flip any single page afterwards.')) return;
+  snapD('Conflicts: '+(kind==='keep'?'keep':'dismiss')+' all ('+rows.length+')');
+  rows.forEach(r=>{ const x=getD(r.url); if(kind==='keep'){ x.kept=true; delete x.dismissed; } else { x.dismissed=true; delete x.kept; } });
+  persist(); refreshDecisionLists(); renderConflicts();
+}
+
+// ── Keeper List tab: every kept page as a table, with buttons back to Not Kept ──
+function kpRows(){
+  const ty=document.getElementById('kp-type').value;
+  const q=(document.getElementById('kp-q').value||'').toLowerCase();
+  let rows=INV.filter(r=>(D[r.url]||{}).kept);
+  if(ty) rows=rows.filter(r=>r.type===ty);
+  if(q) rows=rows.filter(r=>(r.url+' '+r.title+' '+(((D[r.url]||{}).note)||'')).toLowerCase().indexOf(q)>=0);
+  rows=applySort(rows,'kp');
+  return rows;
+}
+function renderKeepers(){
+  const body=document.getElementById('kp-body'); if(!body) return;
+  markSort('kp');
+  const all=INV.filter(r=>(D[r.url]||{}).kept).length, rows=kpRows();
+  document.getElementById('kp-count').textContent=rows.length+' shown · '+all+' kept in total';
+  const chip=s=>'<span style="font-weight:bold;color:'+(s==='Cut'?'#c0392b':s==='Redirect'?'#2563eb':s==='Keep'?'#27ae60':'#b45309')+'">'+hx(s||'')+'</span>';
+  body.innerHTML=rows.slice(0,2000).map(r=>{
+    const d=D[r.url]||{};
+    return '<tr class="kept-row"><td style="white-space:nowrap"><button data-u="'+hx(r.url)+'" onclick="kpUnkeep(this.dataset.u)" style="cursor:pointer;padding:2px 8px" title="Takes the Keep mark off: the page goes back to Not Kept (undecided)">↩ Not Kept</button> '
+      +'<button data-u="'+hx(r.url)+'" onclick="kpDismiss(this.dataset.u)" style="cursor:pointer;padding:2px 8px" title="Moves the page to Dismissed">🗑 Dismiss</button></td>'
+      +'<td style="max-width:360px"><a href="#" data-u="'+hx(r.url)+'" onclick="openByUrl(this.dataset.u);return false">'+hx(shortPath(r.url))+'</a> <a href="'+hx(r.url)+'" target="_blank">↗</a><div style="color:#888">'+hx(r.title)+'</div></td>'
+      +'<td>'+hx(r.type)+'</td><td style="text-align:right">'+fmt(r.pageviews)+'</td><td style="text-align:right">'+(r.views_year!=null?fmt(r.views_year):'')+'</td>'
+      +'<td style="text-align:right">'+(r.traffic_now?fmt(r.views_recent):'')+'</td><td>'+hx(r.traffic_now||'')+'</td><td>'+dcell(r.modified)+'</td>'
+      +'<td style="text-align:center">'+(r.price_n||'')+'</td><td>'+chip(r.suggest)+'</td><td style="max-width:300px;font-size:11px">'+hx(d.note||'')+'</td></tr>';
+  }).join('');
+}
+function kpUnkeep(url){ const x=getD(url); delete x.kept; persist(); refreshDecisionLists(); renderInventory(INV_F); }
+function kpDismiss(url){ const x=getD(url); x.dismissed=true; delete x.kept; persist(); refreshDecisionLists(); renderInventory(INV_F); }
+
+// ── Not Kept tab: every page that is not marked Keep, with a one-click way back ──
+function nkRows(){
+  const st=document.getElementById('nk-state').value, ty=document.getElementById('nk-type').value;
+  const q=(document.getElementById('nk-q').value||'').toLowerCase();
+  let rows=INV.filter(r=>!r.artifact&&r.status==='publish'&&!(D[r.url]||{}).kept);
+  if(st==='undecided') rows=rows.filter(r=>!(D[r.url]||{}).dismissed);
+  else if(st==='dismissed') rows=rows.filter(r=>(D[r.url]||{}).dismissed);
+  if(ty) rows=rows.filter(r=>r.type===ty);
+  if(q) rows=rows.filter(r=>(r.url+' '+r.title+' '+(((D[r.url]||{}).note)||'')).toLowerCase().indexOf(q)>=0);
+  rows=applySort(rows,'nk');
+  return rows;
+}
+function renderNotKept(){
+  markSort('nk');
+  const rows=nkRows(); const total=INV.filter(r=>!r.artifact&&r.status==='publish').length;
+  const kept=INV.filter(r=>!r.artifact&&r.status==='publish'&&(D[r.url]||{}).kept).length;
+  document.getElementById('nk-count').textContent=rows.length+' shown · '+kept+' kept · '+(total-kept)+' not kept (of '+total+' pages)';
+  const chip=s=>'<span style="font-weight:bold;color:'+(s==='Cut'?'#c0392b':s==='Redirect'?'#2563eb':s==='Keep'?'#27ae60':'#b45309')+'">'+hx(s||'')+'</span>';
+  document.getElementById('nk-body').innerHTML=rows.slice(0,1500).map(r=>{
+    const d=D[r.url]||{};
+    return '<tr><td style="white-space:nowrap"><button data-u="'+hx(r.url)+'" onclick="nkKeep(this.dataset.u)" style="cursor:pointer;padding:2px 8px">✅ Keep</button></td>'
+      +'<td style="max-width:360px"><a href="#" data-u="'+hx(r.url)+'" onclick="openByUrl(this.dataset.u);return false">'+hx(shortPath(r.url))+'</a> <a href="'+hx(r.url)+'" target="_blank">↗</a><div style="color:#888">'+hx(r.title)+'</div></td>'
+      +'<td>'+hx(r.type)+'</td><td style="text-align:right">'+fmt(r.pageviews)+'</td><td style="text-align:right">'+(r.views_year!=null?fmt(r.views_year):'')+'</td>'
+      +'<td style="text-align:right">'+(r.traffic_now?fmt(r.views_recent):'')+'</td><td>'+hx(r.traffic_now||'')+'</td><td>'+dcell(r.modified)+'</td>'
+      +'<td style="text-align:center">'+(r.price_n||'')+'</td><td>'+chip(r.suggest)+'</td>'
+      +'<td>'+(d.dismissed?'<b style="color:#6b7280">Dismissed</b>':'Undecided')+'</td>'
+      +'<td><input class="remap-slug" style="width:200px" placeholder="/new-path/" value="'+hx(REMAPS[r.url]||'')+'" data-u="'+hx(r.url)+'" onchange="setRemap(this.dataset.u,this.value)" /></td>'
+      +'<td style="max-width:300px;font-size:11px">'+hx(d.note||r.suggest_why||'')+'</td></tr>';
+  }).join('');
+}
+function nkKeep(url){ const x=getD(url); x.kept=true; delete x.dismissed; persist(); refreshDecisionLists(); renderNotKept(); }
+
+
 function filterTable(){
   const q=document.getElementById('search').value.toLowerCase();
   const st=document.getElementById('status-f').value;
@@ -1859,6 +2882,7 @@ function filterTable(){
     if(af==='real')     r=r.filter(x=>!x.artifact);
     if(af==='artifact') r=r.filter(x=>x.artifact);
     if(document.getElementById('kept-only').checked) r=r.filter(x=>(D[x.url]||{}).kept);
+    { const ks=kpiState(); r=r.filter(x=>kpiMatch(x,ks)); }
     if(QF==='orphan')   { const nu=navUrls(); r=r.filter(x=>!x.artifact&&x.status==='publish'&&!nu.has(x.url.replace(/\/$/,''))); }
     if(QF==='blog')     r=r.filter(x=>x.type==='post');
     if(QF==='notraffic')r=r.filter(x=>x.sess_lt===0&&!x.artifact&&x.status==='publish');
@@ -1867,13 +2891,228 @@ function filterTable(){
     if(QF==='kept')     r=r.filter(x=>(D[x.url]||{}).kept);
     if(QF==='price')    r=r.filter(x=>x.price_n>0);
     if(QF==='living')   r=r.filter(x=>x.price_living);
+    if(QF==='scut')     r=r.filter(x=>x.suggest==='Cut');
+    if(QF==='skeep')    r=r.filter(x=>x.suggest==='Keep');
+    if(QF==='sreview')  r=r.filter(x=>x.needs_review);
+    if(QF==='unkphone') r=r.filter(x=>x.phone_unk>0);
+    if(QF==='aicited')  r=r.filter(x=>x.ai_cited>0);
+    if(QF==='sredirect') r=r.filter(x=>x.suggest==='Redirect');
+    if(QF==='stopped')  r=r.filter(x=>x.traffic_now==='Stopped');
+    if(QF==='quiet')    r=r.filter(x=>x.traffic_now==='Quiet');
+    if(QF==='fading')   r=r.filter(x=>x.traffic_now==='Fading'||x.traffic_now==='Declining');
+    if(QF==='active')   r=r.filter(x=>x.traffic_now==='Active');
     if(q) r=r.filter(x=>(x.url+x.title+x.h1+x.type+x.status).toLowerCase().includes(q));
-    renderInventory(r);
+    pruneSel(r); renderInventory(r); kpiSummary(r.length);
   } else if(currentPanel==='similar'){
     let r=PAIR; if(q) r=r.filter(x=>(x.url_a+x.title_a+x.url_b+x.title_b).toLowerCase().includes(q));
     renderSimilar(r);
   }
 }
+// ── Click-to-sort column headings (A-Z for text, high to low for numbers; click again to reverse) ──
+const SORT={kp:{k:'views',d:-1}, nk:{k:'views',d:-1}, cf:{k:'views',d:-1}, pr:{k:'views',d:-1}, ph:{k:'pages',d:-1}, af:{k:'imp',d:1}, pd:{k:'kept',d:-1}};
+let _cfSt=null;
+const _invCols={
+  page:{g:r=>(r.url||'').toLowerCase(),t:'s'}, type:{g:r=>r.type||'',t:'s'},
+  views:{g:r=>r.pageviews||0,t:'n'}, year:{g:r=>r.views_year==null?null:r.views_year,t:'n'},
+  recent:{g:r=>r.traffic_now?r.views_recent:null,t:'n'}, traffic:{g:r=>r.traffic_now||'',t:'s'},
+  modified:{g:r=>r.modified||'',t:'s',d0:-1}, money:{g:r=>r.price_n||0,t:'n'}, suggest:{g:r=>r.suggest||'',t:'s'},
+  note:{g:r=>(((D[r.url]||{}).note)||'').toLowerCase(),t:'s'},
+  state:{g:r=>(D[r.url]||{}).kept?'Kept':(D[r.url]||{}).dismissed?'Dismissed':'Undecided',t:'s'},
+  keepk:{g:r=>kpiWhy(r,_cfSt).keep.length,t:'n'}, remk:{g:r=>kpiWhy(r,_cfSt).remove.length,t:'n'}
+};
+const COLS={kp:_invCols, nk:_invCols, cf:_invCols,
+  pr:{tag:{g:r=>r.tag,t:'s'}, amount:{g:r=>{ const m=String(r.x).match(/\d[\d,]*(?:\.\d+)?\s?([kKmM])?/); if(!m) return 0; let n=parseFloat(m[0].replace(/[^0-9.]/g,''))||0; if(m[1]&&/[kK]/.test(m[1])) n*=1000; if(m[1]&&/[mM]/.test(m[1])) n*=1000000; return n; },t:'n'}, ctx:{g:r=>r.c,t:'s'},
+      page:{g:r=>pathOf(r.u),t:'s'}, suggest:{g:r=>r.s||'',t:'s'}, views:{g:r=>r.v||0,t:'n'}},
+  ph:{number:{g:r=>r.number,t:'s'}, status:{g:r=>r.status,t:'s'}, known:{g:r=>(r.known_as||'').toLowerCase(),t:'s'},
+      mentions:{g:r=>r.mentions,t:'n'}, pages:{g:r=>r.pages,t:'n'}, views:{g:r=>r.total_views||0,t:'n'},
+      who:{g:r=>((X['ph:'+r.number]||{}).who||'').toLowerCase(),t:'s'}, action:{g:r=>((X['ph:'+r.number]||{}).action||'').toLowerCase(),t:'s'},
+      new:{g:r=>((X['ph:'+r.number]||{}).new||''),t:'s'}},
+  af:{imp:{g:r=>({'high-stakes':0,'normal':1,'minor':2}[r.imp]??3)*1000-(r.wrong||0),t:'n',d0:1}, fact:{g:r=>r.fact,t:'s'}, wrong:{g:r=>r.wrong||0,t:'n'}},
+  pd:{state:{g:r=>pdState(r),t:'s'}, file:{g:r=>r.f.toLowerCase(),t:'s'}, pages:{g:r=>r.n.length,t:'n'}, kept:{g:r=>pdKept(r),t:'n'},
+      target:{g:r=>((PD[r.u]||{}).target||''),t:'s'}, note:{g:r=>((PD[r.u]||{}).note||'').toLowerCase(),t:'s'}}
+};
+const SORT_BODY={kp:'kp-body', nk:'nk-body', cf:'cf-body', pr:'pr-body', ph:'ph-body', af:'af-body', pd:'pd-body'};
+function applySort(rows,tab){
+  const sd=SORT[tab], c=(COLS[tab]||{})[sd.k]; if(!c) return rows;
+  const empty=v=>v===''||v==null||(typeof v==='number'&&isNaN(v));
+  return rows.slice().sort((a,b)=>{
+    const x=c.g(a), y=c.g(b), ex=empty(x), ey=empty(y);
+    if(ex||ey) return ex&&ey?0:(ex?1:-1);                       // blanks always last
+    const r=(c.t==='n')?(x-y):String(x).localeCompare(String(y),undefined,{numeric:true,sensitivity:'base'});
+    return r*sd.d;
+  });
+}
+function markSort(tab){
+  const body=document.getElementById(SORT_BODY[tab]); if(!body) return;
+  body.closest('table').querySelectorAll('th.sortable').forEach(th=>{
+    const a=th.querySelector('.sarrow'); if(a) a.textContent=(th.dataset.k===SORT[tab].k)?(SORT[tab].d>0?' ▲':' ▼'):'';
+  });
+}
+function sortBy(tab,k){
+  const sd=SORT[tab], c=COLS[tab][k]; if(!c) return;
+  if(sd.k===k) sd.d=-sd.d; else { sd.k=k; sd.d=(c.d0!=null?c.d0:(c.t==='s'?1:-1)); }
+  ({kp:renderKeepers, nk:renderNotKept, cf:renderConflicts, pr:renderPrices, ph:renderPhones, af:renderFacts, pd:renderPdfs})[tab]();
+}
+
+// ── PDFs tab: every PDF the old site links to; decide which to carry over ──
+const LSP=LS+'-pdf';
+let PD={}; try{ PD=JSON.parse(localStorage.getItem(LSP)||'{}')||{}; }catch(e){}
+function savePD(){ try{ localStorage.setItem(LSP,JSON.stringify(PD)); }catch(e){} }
+function pdKept(r){ return r.n.filter(u=>(D[u]||{}).kept).length; }
+function pdState(r){ const d=(PD[r.u]||{}).d; return d==='carry'?'Carry over':d==='drop'?'Drop':'Undecided'; }
+function pdTitle(f){ return String(f||'').replace(/[.]pdf$/i,'').replace(/[-_]+/g,' ').trim(); }
+function pdRows(){
+  const st=document.getElementById('pd-dec').value, us=document.getElementById('pd-use').value;
+  const q=(document.getElementById('pd-q').value||'').toLowerCase();
+  let rows=EXTRA.pdfs;
+  if(st) rows=rows.filter(r=>pdState(r)===st);
+  if(us==='kept') rows=rows.filter(r=>pdKept(r)>0);
+  else if(us==='nokept') rows=rows.filter(r=>pdKept(r)===0);
+  if(q) rows=rows.filter(r=>(r.f+' '+r.u+' '+((PD[r.u]||{}).note||'')+' '+((PD[r.u]||{}).target||'')).toLowerCase().indexOf(q)>=0);
+  return applySort(rows,'pd');
+}
+function pdBadge(){ const el=document.getElementById('tc-pd'); if(el) el.textContent=EXTRA.pdfs.filter(r=>!(PD[r.u]||{}).d).length; }
+function renderPdfs(){
+  markSort('pd');
+  const rows=pdRows(), all=EXTRA.pdfs;
+  const c=k=>all.filter(r=>pdState(r)===k).length;
+  document.getElementById('pd-count').textContent=rows.length+' shown · '+all.length+' PDFs · '+c('Carry over')+' carry over · '+c('Drop')+' drop · '+c('Undecided')+' undecided';
+  pdBadge();
+  const btn=(u,k,on,lab)=>'<button data-u="'+hx(u)+'" data-k="'+k+'" onclick="pdSet(this.dataset.u,this.dataset.k)" style="border:1px solid #bbb;padding:2px 8px;cursor:pointer;background:'+(on?(k==='carry'?'#27ae60':'#c0392b'):'#fff')+';color:'+(on?'#fff':'#333')+'">'+lab+'</button>';
+  document.getElementById('pd-body').innerHTML=rows.slice(0,1500).map(r=>{
+    const d=PD[r.u]||{}, kn=pdKept(r), top=r.n.slice().sort((a,b)=>((D[b]||{}).kept?1:0)-((D[a]||{}).kept?1:0)).slice(0,3);
+    return '<tr><td style="white-space:nowrap"><span style="display:inline-flex">'+btn(r.u,'carry',d.d==='carry','Carry over')+btn(r.u,'drop',d.d==='drop','Drop')+'</span></td>'
+      +'<td style="max-width:300px"><a href="'+hx(r.u)+'" target="_blank">'+hx(r.f)+'</a><div style="color:#888;font-size:10px">'+hx(shortPath(r.u))+'</div></td>'
+      +'<td style="text-align:center">'+r.n.length+'</td><td style="text-align:center;font-weight:bold;color:'+(kn?'#1e7a3a':'#999')+'">'+kn+'</td>'
+      +'<td style="max-width:280px;font-size:11px">'+top.map(u=>pageLink(u,shortPath(u))+((D[u]||{}).kept?' ✅':'')).join('<br>')+(r.n.length>3?'<div style="color:#888">+'+(r.n.length-3)+' more</div>':'')+'</td>'
+      +'<td><input class="remap-slug" style="width:200px" placeholder="/new-path/" value="'+hx(d.target||'')+'" data-u="'+hx(r.u)+'" onchange="pdTarget(this)" title="Where the page built from this PDF will live. Setting it adds a page-needed entry in the Remap Helper." /></td>'
+      +'<td><input style="width:200px" value="'+hx(d.note||'')+'" data-u="'+hx(r.u)+'" onchange="pdNote(this)" /></td></tr>';
+  }).join('');
+}
+function pdSet(u,k){ const x=PD[u]=PD[u]||{}; if(x.d===k) delete x.d; else x.d=k; savePD(); renderPdfs(); }
+function pdNote(el){ const x=PD[el.dataset.u]=PD[el.dataset.u]||{}; x.note=el.value.trim(); if(!x.note) delete x.note; savePD(); }
+function pdTarget(el){
+  const u=el.dataset.u; let v=(el.value||'').trim().toLowerCase();
+  if(v){ if(v.charAt(0)!=='/') v='/'+v; v=v.replace(/[/]+$/,'')||'/'; }
+  if(v&&NAVX.needed.some(n=>n.path===v&&n.src!==u)){ alert('Another page-needed entry already uses '+v+'. Pick a different path or remove that entry in the Remap Helper.'); renderPdfs(); return; }
+  const x=PD[u]=PD[u]||{};
+  NAVX.needed=NAVX.needed.filter(n=>n.src!==u);
+  if(v){ x.target=v; const r=EXTRA.pdfs.find(p=>p.u===u); NAVX.needed.push({path:v,title:pdTitle(r?r.f:''),src:u}); if(!x.d) x.d='carry'; }
+  else delete x.target;
+  savePD(); saveNav(); renderPdfs();
+}
+function pdDropUnused(){
+  const rows=EXTRA.pdfs.filter(r=>!(PD[r.u]||{}).d&&pdKept(r)===0);
+  if(!rows.length){ alert('Every PDF that is not linked from a kept page already has a decision.'); return; }
+  if(!confirm('Mark '+rows.length+' undecided PDFs as DROP?'+String.fromCharCode(10,10)+'These are PDFs that no kept page links to. PDFs you have already decided are not touched. Undo is available.')) return;
+  try{ localStorage.setItem(LSP+'-undo',JSON.stringify(PD)); }catch(e){}
+  rows.forEach(r=>{ (PD[r.u]=PD[r.u]||{}).d='drop'; });
+  savePD(); renderPdfs();
+}
+function pdUndo(){
+  let prev=null; try{ prev=JSON.parse(localStorage.getItem(LSP+'-undo')||'null'); }catch(e){}
+  if(!prev){ alert('Nothing to undo.'); return; }
+  PD=prev; savePD(); try{ localStorage.removeItem(LSP+'-undo'); }catch(e){} renderPdfs();
+}
+function exportPdfCsv(){
+  const rows=[['file','url','decision','target_path','pages_linking','kept_pages_linking','note','linked_from_kept']];
+  EXTRA.pdfs.forEach(r=>{ const d=PD[r.u]||{};
+    rows.push([r.f,r.u,pdState(r),d.target||'',r.n.length,pdKept(r),d.note||'',r.n.filter(u=>(D[u]||{}).kept).join(' | ')]); });
+  dlCsv(rows,'ftj_pdf_decisions.csv');
+}
+
+// ── Extra tabs: Prices / Phones / AI facts ─────────────────────
+const LSX = LS+'-extra';
+let X = {}; try{ X = JSON.parse(localStorage.getItem(LSX)||'{}'); }catch(e){}
+function saveX(){ try{ localStorage.setItem(LSX, JSON.stringify(X)); }catch(e){} }
+function setX(el){ const k=el.dataset.k, f=el.dataset.f; (X[k]=X[k]||{})[f]=el.value; saveX(); }
+function hx(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function pathOf(u){ try{ let p=new URL(u).pathname.toLowerCase(); if(p.length>1&&p.endsWith('/')) p=p.slice(0,-1); return p; }catch(e){ return u; } }
+let INV_BY_PATH=null;
+function openByUrl(u){
+  if(!INV_BY_PATH){ INV_BY_PATH={}; INV.forEach(r=>{ if(r.url.indexOf('?')<0) INV_BY_PATH[pathOf(r.url)]=r; }); }
+  const r=INV.find(x=>x.url===u)||INV_BY_PATH[pathOf(u)];
+  if(r) openDrawer(r,null); else window.open(u,'_blank');
+}
+function shortPath(u){ const p=pathOf(u); return p.length>64?p.slice(0,61)+'…':p; }
+function pageLink(u,label){
+  return '<a href="#" data-u="'+hx(u)+'" onclick="openByUrl(this.dataset.u);return false" title="Open details">'+hx(label)+'</a> <a href="'+hx(u)+'" target="_blank" title="Open the page">↗</a>';
+}
+function anyLink(u){
+  let h=''; try{ h=new URL(u).hostname; }catch(e){}
+  return h.indexOf('franketobeyjones.com')>=0 && h.indexOf('www2')<0 ? pageLink(u,shortPath(u))
+       : '<a href="'+hx(u)+'" target="_blank">'+hx(h.replace('www.','')+shortPath(u))+'</a>';
+}
+function initExtra(){
+  EXTRA.prices.sort((a,b)=>b.v-a.v);
+  const tags=[...new Set(EXTRA.prices.map(r=>r.tag))].sort();
+  document.getElementById('pr-tag').innerHTML='<option value="">All tags</option>'+tags.map(t=>'<option>'+hx(t)+'</option>').join('');
+  document.getElementById('tc-pr').textContent=EXTRA.prices.length;
+  document.getElementById('tc-ph').textContent=EXTRA.phones.filter(r=>r.status==='UNKNOWN').length;
+  document.getElementById('tc-af').textContent=EXTRA.facts.length;
+  pdBadge();
+}
+function renderPrices(){
+  const tag=document.getElementById('pr-tag').value, sg=document.getElementById('pr-sug').value;
+  const q=(document.getElementById('pr-q').value||'').toLowerCase();
+  let rows=EXTRA.prices;
+  if(tag) rows=rows.filter(r=>r.tag===tag);
+  if(sg==='none') rows=rows.filter(r=>!r.s); else if(sg) rows=rows.filter(r=>r.s===sg);
+  if(q) rows=rows.filter(r=>(r.x+' '+r.c+' '+r.u+' '+r.t).toLowerCase().indexOf(q)>=0);
+  rows=applySort(rows,'pr'); markSort('pr');
+  document.getElementById('pr-count').textContent=rows.length+' of '+EXTRA.prices.length+' mentions';
+  document.getElementById('pr-body').innerHTML=rows.slice(0,2000).map(r=>
+    '<tr><td>'+hx(r.tag)+'</td><td style="white-space:nowrap"><b>'+hx(r.x)+'</b></td><td style="max-width:520px">'+hx(r.c)+'</td><td>'
+    +pageLink(r.u,shortPath(r.u))+'<div style="color:#888">'+hx(r.t)+'</div></td><td>'+hx(r.s)+'</td><td style="text-align:right">'+fmt(r.v)+'</td></tr>').join('');
+}
+function renderPhones(){
+  const st=document.getElementById('ph-st').value, q=(document.getElementById('ph-q').value||'').toLowerCase();
+  let rows=EXTRA.phones;
+  if(st==='UNKNOWN') rows=rows.filter(r=>r.status==='UNKNOWN'); else if(st==='known') rows=rows.filter(r=>r.status!=='UNKNOWN');
+  if(q) rows=rows.filter(r=>{ const x=X['ph:'+r.number]||{}; return (r.number+' '+(r.known_as||'')+' '+(x.who||'')+' '+r.urls.join(' ')).toLowerCase().indexOf(q)>=0; });
+  rows=applySort(rows,'ph'); markSort('ph');
+  document.getElementById('ph-count').textContent=rows.length+' of '+EXTRA.phones.length+' numbers';
+  document.getElementById('ph-body').innerHTML=rows.map(r=>{
+    const x=X['ph:'+r.number]||{}, k='ph:'+hx(r.number);
+    const inp=(f,w)=>'<td><input data-k="'+k+'" data-f="'+f+'" value="'+hx(x[f]||'')+'" oninput="setX(this)" style="width:'+w+'px" /></td>';
+    return '<tr><td style="white-space:nowrap"><b>'+hx(r.number)+'</b></td>'
+      +'<td style="font-weight:bold;color:'+(r.status==='UNKNOWN'?'#c0392b':'#27ae60')+'">'+hx(r.status)+'</td>'
+      +'<td>'+hx(r.known_as||'')+(r.forwards_to?'<div style="color:#888">forwards to '+hx(r.forwards_to)+'</div>':'')+'</td>'
+      +'<td style="text-align:right">'+r.mentions+'</td><td style="text-align:right">'+r.pages+'</td><td style="text-align:right">'+fmt(r.total_views)+'</td>'
+      +'<td style="max-width:420px"><details><summary>'+r.urls.length+' page'+(r.urls.length===1?'':'s')+(r.pages>r.urls.length?' (first '+r.urls.length+')':'')+'</summary>'
+      +r.urls.map(u=>'<div>'+pageLink(u,shortPath(u))+'</div>').join('')+'</details>'
+      +'<div style="color:#666;margin-top:3px">'+hx((r.ctx||[])[0]||'')+'</div></td>'
+      +inp('who',150)+inp('action',120)+inp('new',120)+'</tr>';
+  }).join('');
+}
+function renderFacts(){
+  document.getElementById('af-count').textContent=EXTRA.facts.length+' facts';
+  markSort('af');
+  const rows=applySort(EXTRA.facts,'af');
+  document.getElementById('af-body').innerHTML=rows.map(f=>{
+    const x=X['fact:'+f.fact]||{}, k='fact:'+hx(f.fact);
+    return '<tr><td style="font-weight:bold;color:'+(f.imp==='high-stakes'?'#c0392b':'#555')+'">'+hx(f.imp)+'</td>'
+      +'<td style="max-width:300px">'+hx(f.fact)+'<div style="color:#888">'+hx(f.models)+'</div></td>'
+      +'<td style="text-align:right">'+f.wrong+'</td>'
+      +'<td style="max-width:300px">'+(f.pw.length?f.pw.map(u=>'<div>'+anyLink(u)+'</div>').join(''):'<span style="color:#888">none</span>')+'</td>'
+      +'<td style="max-width:300px">'+(f.pr.length?f.pr.map(u=>'<div>'+anyLink(u)+'</div>').join(''):'<b style="color:#c0392b">no cited page shows it</b>')+'</td>'
+      +'<td style="max-width:260px;font-size:11px">'+hx(f.todo)+'</td>'
+      +'<td><textarea data-k="'+k+'" data-f="value" oninput="setX(this)" rows="3" style="width:220px">'+hx(x.value||'')+'</textarea></td></tr>';
+  }).join('');
+}
+function exportPhones(){
+  const rows=[['Number','Status','Known as','Forwards to','Mentions','Pages','Total views','Pages (URLs)','Who / what is this','Action','New number']];
+  EXTRA.phones.forEach(r=>{ const x=X['ph:'+r.number]||{};
+    rows.push([r.number,r.status,r.known_as,r.forwards_to,r.mentions,r.pages,r.total_views,r.urls.join(' | '),x.who||'',x.action||'',x.new||'']); });
+  dlCsv(rows,'ftj_phone_numbers_reviewed.csv');
+}
+function exportFacts(){
+  const rows=[['Key fact','Importance','Wrong statements','Pages with wrong value','Pages with right value','What to do','Corrected value / decision']];
+  EXTRA.facts.forEach(f=>{ const x=X['fact:'+f.fact]||{};
+    rows.push([f.fact,f.imp,f.wrong,f.pw.join(' | '),f.pr.join(' | '),f.todo,x.value||'']); });
+  dlCsv(rows,'ftj_ai_fact_corrections.csv');
+}
+
 function switchTab(p,el){
   currentPanel=p;
   document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));
@@ -1885,8 +3124,15 @@ function switchTab(p,el){
   });
   const qf=document.getElementById('qfilters');
   if(qf) qf.style.display=inv?'flex':'none';
+  const kb=document.getElementById('kpibar'); if(kb) kb.style.display=inv?'flex':'none';
   closeDrawer();
   if(p==='nav'){renderNav();return;}
+  if(p==='prices'){renderPrices();return;}
+  if(p==='notkept'){renderNotKept();return;}
+  if(p==='conflicts'){renderConflicts();return;}
+  if(p==='phones'){renderPhones();return;}
+  if(p==='aifacts'){renderFacts();return;}
+  if(p==='pdfs'){renderPdfs();return;}
   if(p==='remap'){renderRemap();return;}
   if(p==='keeper'||p==='dismissed'){refreshDecisionLists();return;}
   filterTable();
@@ -1900,7 +3146,7 @@ function switchNavTab(p,el){
 }
 function sortInv(col){
   if(sortCol===col) sortAsc=!sortAsc; else{sortCol=col;sortAsc=true;}
-  const keys=[null,null,null,'url','title','type','status','score','created','modified','words','images','sess_lt','engaged','avg_time','b_views','b_age','b_vpd','b_score','b_diag','pageviews','price_n','price_living','price_tags'];
+  const keys=[null,null,null,'url','title','type','status','score','created','modified','words','images','sess_lt','pageviews','avg_time','views_recent','traffic_now','b_vpd','b_score','b_diag','old_views','price_n','price_living','price_tags','err_grade','err_x','phone_unk','suggest','suggest_why','ai_cited','ai_wrong','ai_rate'];
   INV.sort((a,b)=>{const k=keys[col],av=a[k]??'',bv=b[k]??'';
     return(typeof av==='number'?av-bv:String(av).localeCompare(String(bv)))*(sortAsc?1:-1);});
   filterTable();
@@ -1927,6 +3173,16 @@ function buildStats(){
   document.getElementById('qfc-archive').textContent='('+archive.length+')';
   document.getElementById('qfc-price').textContent='('+INV.filter(r=>r.price_n>0).length+')';
   document.getElementById('qfc-living').textContent='('+INV.filter(r=>r.price_living).length+')';
+  document.getElementById('qfc-scut').textContent='('+INV.filter(r=>r.suggest==='Cut').length+')';
+  document.getElementById('qfc-skeep').textContent='('+INV.filter(r=>r.suggest==='Keep').length+')';
+  document.getElementById('qfc-sreview').textContent='('+INV.filter(r=>r.needs_review).length+')';
+  document.getElementById('qfc-unkphone').textContent='('+INV.filter(r=>r.phone_unk>0).length+')';
+  document.getElementById('qfc-aicited').textContent='('+INV.filter(r=>r.ai_cited>0).length+')';
+  document.getElementById('qfc-sredirect').textContent='('+INV.filter(r=>r.suggest==='Redirect').length+')';
+  document.getElementById('qfc-stopped').textContent='('+INV.filter(r=>r.traffic_now==='Stopped').length+')';
+  document.getElementById('qfc-quiet').textContent='('+INV.filter(r=>r.traffic_now==='Quiet').length+')';
+  document.getElementById('qfc-fading').textContent='('+INV.filter(r=>r.traffic_now==='Fading'||r.traffic_now==='Declining').length+')';
+  document.getElementById('qfc-active').textContent='('+INV.filter(r=>r.traffic_now==='Active').length+')';
   document.getElementById('qfc-kept').textContent='('+Object.values(D).filter(d=>d.kept).length+')';
   document.getElementById('tc-inv').textContent=pub.length;
   document.getElementById('tc-sim').textContent=PAIR.length;
@@ -1963,7 +3219,7 @@ try {
   });
   if(INV.some(r=>r.type==='bold-timeline')) document.getElementById('bold-notice').style.display='flex';
   document.getElementById('qfilters').style.display='flex';
-  buildStats(); updateCounts(); INV_F=INV; filterTable();
+  buildStats(); updateCounts(); INV_F=INV; initExtra(); kpiBuild(); filterTable(); undoLabel();
 } catch(e) {
   console.error('Init error:', e);
   const tb = document.getElementById('inv-body');
@@ -1997,6 +3253,10 @@ def main():
     annotate_blog_scores(pages)
     annotate_pricing(pages)
     annotate_phones(pages)
+    annotate_errors(pages)
+    annotate_ai_errors(pages)
+    annotate_traffic_trend(pages)
+    annotate_suggestions(pages)
     log.info(f"Blog posts graded: {sum(1 for p in pages if 'blog_score' in p)}")
     log.info(f"Pages: {len(pages)}  |  Menu items: {len(menus)}  |  "
              f"Similarity data: {'yes' if sim_data else 'no'}")
@@ -2011,6 +3271,8 @@ def main():
     build_inventory_tab(wb, pages, ga_start, ga_end)
     build_price_tab(wb, pages)
     build_phone_tab(wb, pages)
+    build_unknown_numbers_tab(wb)
+    build_ai_facts_tab(wb)
     build_content_tab(wb, pages)
     build_migration_tab(wb, pages)
     build_similarity_tab(wb, sim_data)
