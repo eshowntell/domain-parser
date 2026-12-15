@@ -94,3 +94,76 @@ def move_to_sidebar(markup: str) -> tuple[str, list]:
         if pieces[pos]:
             out += "\n" + OPEN % pos + "\n" + "\n\n".join(pieces[pos]) + "\n" + CLOSE + "\n"
     return out, moved
+
+
+# ── Buttons: no lone button at the top of the page; "Schedule a Tour" lives in the sidebar ───────────────────
+def _button_children(markup: str, b: dict) -> tuple[int, int, list]:
+    """For a top-level wp:buttons block: (inner_start, inner_end, child blocks with offsets into `markup`)."""
+    seg = markup[b["start"]:b["end"]]
+    open_end = b["start"] + _COMMENT.match(seg).end()
+    close_start = b["start"] + seg.rfind("<!-- /wp:buttons")
+    div_end = markup.rfind("</div>", open_end, close_start)          # the wrapper div's closing tag
+    kids = _top_level(markup[open_end:div_end])
+    for k in kids:
+        k["start"] += open_end
+        k["end"] += open_end
+    return open_end, div_end, kids
+
+
+def consolidate_buttons(markup: str) -> tuple[str, list]:
+    """1) Any button whose text is in config.SIDEBAR_BUTTON_TEXTS (default "Schedule a Tour") is taken out of the
+    page body (duplicates merged into one). 2) A lone button that opens the page (first content block is a
+    wp:buttons holding exactly one button) is taken out too. 3) They go into the sidebar's existing top button
+    group; if the sidebar has none, into a new block at the very top of the sidebar."""
+    texts = [t.lower() for t in getattr(config, "SIDEBAR_BUTTON_TEXTS", ["schedule a tour"])]
+    blocks = _top_level(markup)
+    taken: list[tuple[int, int, str]] = []                  # (start, end, text) of button blocks to move
+    drop_blocks: list[tuple[int, int]] = []                 # whole buttons blocks to delete (became empty)
+    moved: list[str] = []
+
+    first_content = next((i for i, b in enumerate(blocks) if b["name"] != "ftj/sidebar-content"), None)
+    for i, b in enumerate(blocks):
+        if b["name"] != "buttons":
+            continue
+        _, _, kids = _button_children(markup, b)
+        kids = [k for k in kids if k["name"] == "button"]
+        lone_top = (i == first_content and len(kids) == 1)
+        picked = [k for k in kids if lone_top or any(t in _text(markup, k) for t in texts)]
+        for k in picked:
+            taken.append((k["start"], k["end"], markup[k["start"]:k["end"]]))
+        if picked and len(picked) == len(kids):
+            drop_blocks.append((b["start"], b["end"]))
+        elif picked:
+            for k in picked:
+                drop_blocks.append((k["start"], k["end"]))
+    if not taken:
+        return markup, []
+
+    seen, parts = set(), []
+    for _, _, part in taken:
+        key = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", part)).strip().lower() + "|" + ",".join(re.findall(r'href="([^"]*)"', part))
+        if key not in seen:
+            seen.add(key)
+            parts.append(part.strip())
+            moved.append(re.sub(r"<[^>]+>", "", part).strip())
+
+    out = markup
+    for s, e in sorted(set(drop_blocks), reverse=True):
+        out = out[:s] + out[e:]
+    out = re.sub(r"\n{3,}", "\n\n", out)
+
+    sidebars = [b for b in _top_level(out) if b["name"] == "ftj/sidebar-content" and '"position":"bottom"' not in b["attrs"]
+                and '"position":"last"' not in b["attrs"]]
+    target = next((b for b in sidebars if "<!-- wp:buttons" in out[b["start"]:b["end"]]), None)
+    if target:                                              # join the existing group of sidebar buttons
+        seg = out[target["start"]:target["end"]]
+        bpos = seg.rfind("<!-- /wp:buttons")
+        div = seg.rfind("</div>", 0, bpos)
+        seg = seg[:div] + "\n" + "\n".join(parts) + "\n" + seg[div:]
+        out = out[:target["start"]] + seg + out[target["end"]:]
+    else:                                                   # no sidebar buttons: new block at the top of the sidebar
+        new = (OPEN % "top" + '\n<!-- wp:buttons {"className":"ftj-button-grid"} --><div class="wp-block-buttons ftj-button-grid">\n'
+               + "\n".join(parts) + "\n</div><!-- /wp:buttons -->\n" + CLOSE + "\n\n")
+        first = sidebars[0]["start"] if sidebars else len(out)
+        out = out[:first] + (new if sidebars else "\n" + new.rstrip() + "\n") + out[first:]
+    return out, moved

@@ -522,6 +522,9 @@ def main():
         for k in rb_fallback:
             log.warning(f"    Roobrik '{k}': no code in the table (or ROOBRIK_MODE=placeholder) - placeholder block left")
 
+        rewritten, btn_moved = sidebar_layout.consolidate_buttons(rewritten)
+        if btn_moved:
+            log.info(f"  Buttons moved to sidebar: {', '.join(btn_moved)}")
         rewritten, sb_moved = sidebar_layout.move_to_sidebar(rewritten)
         if sb_moved:
             log.info(f"  Moved to sidebar: {', '.join(sb_moved)}")

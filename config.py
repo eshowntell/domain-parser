@@ -232,6 +232,9 @@ ROOBRIK_IN_SIDEBAR = True
 # paragraph/list right after) and the image that goes very LAST in the sidebar (file-name fragments).
 SIDEBAR_HEADINGS    = ["additional resources"]
 SIDEBAR_LAST_IMAGES = ["best-in-senior-living"]
+# Buttons with this text always go to the sidebar (joining its other buttons, or at the top of it if it has none).
+# A lone button that opens a page is moved there too. See sidebar_layout.consolidate_buttons.
+SIDEBAR_BUTTON_TEXTS = ["schedule a tour"]
 
 # Does the WordPress theme render the page TITLE as an <h1>? (Almost all do.) Used only by the
 # double-H1 check in ai_enhance_pages.py / upload_pages.py: ai_enhance adds its own H1 question to the
