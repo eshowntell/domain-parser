@@ -191,20 +191,7 @@ _LINK = re.compile(r"\{\{link(?::([^|{}]+))?\|([^{}]+)\}\}")
 
 
 _BUTTON = re.compile(r"\{\{button:([^|{}]+)\|([^{}]+)\}\}")
-_BTN_TOKEN = re.compile(r"\[\[FTJ_BUTTON\|([^|\]]+)\|([^\]]+)\]\]")
-
-
-def button_block(href: str, text: str) -> str:
-    """A core WordPress (Gutenberg) button: works under any block theme."""
-    return ('<!-- wp:buttons --><div class="wp-block-buttons"><!-- wp:button --><div class="wp-block-button">'
-            f'<a class="wp-block-button__link wp-element-button" href="{html.escape(href, quote=True)}">'
-            f'{html.escape(text)}</a></div><!-- /wp:button --></div><!-- /wp:buttons -->')
-
-
-def expand_buttons(markup: str) -> str:
-    """Turn [[FTJ_BUTTON|/path|Text]] tokens into button blocks. The rewrite step should call this
-    on the model's OUTPUT (not its input), so the model never sees or mangles block markup."""
-    return _BTN_TOKEN.sub(lambda m: button_block(m.group(1).strip(), m.group(2).strip()), markup)
+from money_edits import button_block, expand_buttons   # shared with the rewrite step
 
 
 def plain_text(s: str) -> str:
@@ -242,21 +229,7 @@ def write_merged(new_by_url: dict, keep_pairs: bool):
         json.dump(merged, f, indent=2, ensure_ascii=False)
 
 
-def _flex(find: str) -> str:
-    """Regex for `find` that tolerates whitespace, curly-quote and dash differences."""
-    def tok(w: str) -> str:
-        out = ""
-        for ch in w:
-            if ch in "'’‘":
-                out += "['’‘]"
-            elif ch in '"“”':
-                out += '["“”]'
-            elif ch in "-–—":
-                out += "[-–—]"
-            else:
-                out += re.escape(ch)
-        return out
-    return r"\s+".join(tok(w) for w in re.split(r"\s+", find.strip()) if w)
+from money_edits import flex as _flex
 
 
 def compile_pairs(args):

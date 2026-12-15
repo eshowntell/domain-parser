@@ -32,9 +32,10 @@ SITE_URL          = "http://alpha.local"      # Local copy of the old site (same
 PHASE2_SOURCE_URL = "http://alpha.local"
 
 # New build site, migrated TO. Phase-2/3 scripts POST/PATCH here.
-#   "http://ftj4.local"       <- WP Local build
+#   "http://ftj2027.local"    <- WP Local build (new theme; replaced ftj4.local 2026-12-15)
 #   production domain         <- at go-live
-NEW_SITE_URL      = "http://ftj4.local"
+# NOTE: the application password in .env belongs to ONE site; make a new one on ftj2027.local.
+NEW_SITE_URL      = "http://ftj2027.local"
 
 # Production domain baked into JSON-LD schema (NOT the .local build):
 SCHEMA_BASE_URL   = "https://www.franketobeyjones.com"
@@ -118,7 +119,7 @@ OLD_WP_USERNAME     = "Erik"
 OLD_WP_APP_PASSWORD = os.environ.get("OLD_WP_APP_PASSWORD", "")
 
 # ── Credentials — new build site (NEW_SITE_URL, set above) ────
-NEW_WP_USERNAME     = "Erik"
+NEW_WP_USERNAME     = "erik"
 NEW_WP_APP_PASSWORD = os.environ.get("NEW_WP_APP_PASSWORD", "")
 
 # ── Anthropic API (used only when a task routes to "anthropic") ─
@@ -216,6 +217,14 @@ PHASE2_DRY_RUN     = False    # True = rewrite + save JSON only, do NOT post to 
 PHASE2_GRADES      = ["Migrate", "Improve", "Review"]
 PHASE2_SKIP_DONE   = True     # True = skip pages that already have a rewrite JSON
 PHASE2_POST_STATUS = "draft"  # status when posting to new site: "draft" or "publish"
+# Page template for posted pages. "" = the theme's default page.php (70% content + 30% sidebar, which is how
+# the staging Lillian Pratt page is laid out: green "Reach out" box and tan box live in that sidebar).
+# "templates/tmpl_full.php" = the theme's "Full" template, no sidebar.
+PAGE_TEMPLATE      = ""
+# Roobrik survey widgets (see embeds.py / roobrik_capture.py): "embed" = put the real script from the table
+# data/roobrik_widgets.json on the page; "placeholder" = leave a visible "Roobrik widget needed" block instead
+# (use if the embed does not render on the new domain and the snippets must be requested from Roobrik).
+ROOBRIK_MODE       = "embed"
 
 # Does the WordPress theme render the page TITLE as an <h1>? (Almost all do.) Used only by the
 # double-H1 check in ai_enhance_pages.py / upload_pages.py: ai_enhance adds its own H1 question to the

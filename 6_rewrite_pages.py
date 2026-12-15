@@ -47,6 +47,9 @@ from rewrite_utils import (
     extract_content_from_html as _extract_content,
 )
 
+from money_edits import apply_edits, expand_buttons, leftover_tokens, load_edits
+import embeds
+
 log = setup_logging("6_rewrite_pages")
 
 # ── Paths ──────────────────────────────────────────────────────
@@ -116,6 +119,9 @@ RULES
 - DO preserve all factual details exactly: addresses, phone numbers, room counts, pricing, staff names
 - DO use H2 for the FIRST section heading only; use H3 for all subsequent section headings
 - DO follow the LAYOUT HINT and NOTES provided in the user message
+- If the source text contains a token like [[FTJ_BUTTON|/pricing/x|Button text]] or [[FTJ_ROOBRIK|key]], copy it
+  EXACTLY, once, on a line of its own, outside any paragraph or other block (a Column block is fine). Do not
+  change it. Put a [[FTJ_ROOBRIK|key]] token near the top of the page's main content, or where LAYOUT NOTES say.
 - DO add appropriate ftj- CSS classes to blocks where they improve layout
 - If image URLs are provided, include them using the IMAGE block format above
 - SLUG rules: 3-6 words, lowercase, hyphenated, descriptive of actual content.
@@ -330,6 +336,8 @@ def post_to_new_site(page: dict, content: str, parent_id: int) -> int | None:
     }
     if parent_id:
         payload["parent"] = parent_id
+    if getattr(config, "PAGE_TEMPLATE", ""):          # e.g. the theme's "Full" template (no sidebar)
+        payload["template"] = config.PAGE_TEMPLATE
 
     modified = page.get("modified", "") or page.get("date_modified", "")
     if modified and len(modified) == 10:
@@ -405,6 +413,9 @@ def main():
         sys.exit(1)
 
     system_prompt = build_system_prompt(theme_context)
+    money_edits = load_edits()
+    if money_edits:
+        log.info(f"  Money edits: {sum(len(v) for v in money_edits.values())} edits on {len(money_edits)} page(s)")
 
     # ── Load media map ───────────────────────────────────────────
     media_map = {}
@@ -480,6 +491,19 @@ def main():
         # Ensure parent chain exists on WP before posting this page
         parent_id = ensure_parent_chain(url, dry_run, page.get("target_path", ""))
 
+        # Hand-made money edits (data/06e_money_edits.json): swap the chosen sentences before the model sees them
+        if money_edits:
+            page["body_text"], n_applied, n_missed = apply_edits(url, page.get("body_text", ""), money_edits)
+            if n_applied or n_missed:
+                log.info(f"  Money edits: {n_applied} applied, {len(n_missed)} not found in the source text")
+            for m in n_missed:
+                log.warning(f"    not found: '{m}'")
+
+        # Roobrik survey widget this page showed on the old site (extract drops scripts): leave a token for it
+        page["body_text"], rb_key = embeds.add_roobrik_token(url, page.get("body_text", ""))
+        if rb_key:
+            log.info(f"  Roobrik widget: {rb_key}")
+
         prompt    = build_prompt(page, media_map)
         rewritten, suggested_slug = call_anthropic(system_prompt, prompt)
 
@@ -487,6 +511,17 @@ def main():
             log.error("  ✗ API returned nothing — skipping")
             failed += 1
             continue
+
+        rewritten, rb_fallback = embeds.expand_roobrik(rewritten)
+        if embeds.leftover_tokens(rewritten):
+            log.warning("    a Roobrik token was left unexpanded - check the page")
+        for k in rb_fallback:
+            log.warning(f"    Roobrik '{k}': no code in the table (or ROOBRIK_MODE=placeholder) - placeholder block left")
+
+        if money_edits:                       # [[FTJ_BUTTON|...]] tokens -> real button blocks
+            rewritten = expand_buttons(rewritten)
+            if leftover_tokens(rewritten):
+                log.warning("    a pricing-button token was left unexpanded - check the page")
 
         new_slug = suggested_slug or fallback_slug
         if page.get("target_path"):          # a set target path pins the slug: its last segment

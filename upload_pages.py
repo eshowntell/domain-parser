@@ -83,7 +83,7 @@ def find_parent_id(page: dict, dry_run: bool) -> int | None:
         resp = requests.get(
             f"{API}/pages",
             auth=AUTH,
-            params={"slug": parent_slug, "_fields": "id,slug"},
+            params={"slug": parent_slug, "_fields": "id,slug", "status": "any"},   # parents are drafts until go-live
             timeout=15,
         )
         resp.raise_for_status()
@@ -122,6 +122,8 @@ def post_page(page: dict, parent_id: int | None,
     }
     if parent_id:
         payload["parent"] = parent_id
+    if getattr(config, "PAGE_TEMPLATE", ""):          # e.g. the theme's "Full" template (no sidebar)
+        payload["template"] = config.PAGE_TEMPLATE
 
     try:
         if post_id:
