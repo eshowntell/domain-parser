@@ -49,6 +49,7 @@ from rewrite_utils import (
 
 from money_edits import apply_edits, expand_buttons, leftover_tokens, load_edits
 import embeds
+import sidebar_layout
 
 log = setup_logging("6_rewrite_pages")
 
@@ -121,7 +122,10 @@ RULES
 - DO follow the LAYOUT HINT and NOTES provided in the user message
 - If the source text contains a token like [[FTJ_BUTTON|/pricing/x|Button text]] or [[FTJ_ROOBRIK|key]], copy it
   EXACTLY, once, on a line of its own, outside any paragraph or other block (a Column block is fine). Do not
-  change it. Put a [[FTJ_ROOBRIK|key]] token near the top of the page's main content, or where LAYOUT NOTES say.
+  change it. A [[FTJ_ROOBRIK|key]] token is shown in the page's right-hand SIDEBAR, not in the body: you may
+  put it on its own line anywhere (it is wrapped into the sidebar for you); do not build a column for it.
+- To put a group of blocks (for example a set of buttons) in the right-hand sidebar instead of the body, wrap them in
+  <!-- wp:ftj/sidebar-content --> ... <!-- /wp:ftj/sidebar-content --> ONLY when LAYOUT NOTES ask for it.
 - DO add appropriate ftj- CSS classes to blocks where they improve layout
 - If image URLs are provided, include them using the IMAGE block format above
 - SLUG rules: 3-6 words, lowercase, hyphenated, descriptive of actual content.
@@ -517,6 +521,10 @@ def main():
             log.warning("    a Roobrik token was left unexpanded - check the page")
         for k in rb_fallback:
             log.warning(f"    Roobrik '{k}': no code in the table (or ROOBRIK_MODE=placeholder) - placeholder block left")
+
+        rewritten, sb_moved = sidebar_layout.move_to_sidebar(rewritten)
+        if sb_moved:
+            log.info(f"  Moved to sidebar: {', '.join(sb_moved)}")
 
         if money_edits:                       # [[FTJ_BUTTON|...]] tokens -> real button blocks
             rewritten = expand_buttons(rewritten)

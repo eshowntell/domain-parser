@@ -79,7 +79,28 @@ def expand_roobrik(markup: str, table: dict | None = None) -> tuple[str, list]:
         return _placeholder(key)
 
     markup = _P_WRAPPED.sub(r"\1", markup)
-    return _TOKEN.sub(sub, markup), fell_back
+    markup = _TOKEN.sub(sub, _wrap_in_sidebar(markup))
+    return markup, fell_back
+
+
+_SB_OPEN, _SB_CLOSE = '<!-- wp:ftj/sidebar-content {"position":"top"} -->', "<!-- /wp:ftj/sidebar-content -->"
+_SB_OPEN_RE = re.compile(r"<!--\s*wp:ftj/sidebar-content\b")
+
+
+def _wrap_in_sidebar(markup: str) -> str:
+    """Roobrik boxes belong in the page's right-hand sidebar (the FTJ Sidebar Bridge plugin's block).
+    Wrap any token the model left outside a sidebar block; leave ones already inside one alone."""
+    if not getattr(config, "ROOBRIK_IN_SIDEBAR", True):
+        return markup
+    out, pos = [], 0
+    for m in _TOKEN.finditer(markup):
+        before = markup[:m.start()]
+        inside = len(_SB_OPEN_RE.findall(before)) > before.count(_SB_CLOSE)
+        out.append(markup[pos:m.start()])
+        out.append(m.group(0) if inside else f"{_SB_OPEN}{m.group(0)}{_SB_CLOSE}")
+        pos = m.end()
+    out.append(markup[pos:])
+    return "".join(out)
 
 
 def leftover_tokens(markup: str) -> int:

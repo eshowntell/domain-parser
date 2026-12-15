@@ -225,6 +225,13 @@ PAGE_TEMPLATE      = ""
 # data/roobrik_widgets.json on the page; "placeholder" = leave a visible "Roobrik widget needed" block instead
 # (use if the embed does not render on the new domain and the snippets must be requested from Roobrik).
 ROOBRIK_MODE       = "embed"
+# Roobrik boxes go in the page's right-hand sidebar column via the "Sidebar content" block of the
+# wp-plugins/ftj-sidebar-bridge plugin (a stand-in for the theme's ACF Pro Custom Sidebar). False = leave in the page body.
+ROOBRIK_IN_SIDEBAR = True
+# sidebar_layout.py: pieces of a page moved to the BOTTOM of the sidebar (heading names, any level, plus the
+# paragraph/list right after) and the image that goes very LAST in the sidebar (file-name fragments).
+SIDEBAR_HEADINGS    = ["additional resources"]
+SIDEBAR_LAST_IMAGES = ["best-in-senior-living"]
 
 # Does the WordPress theme render the page TITLE as an <h1>? (Almost all do.) Used only by the
 # double-H1 check in ai_enhance_pages.py / upload_pages.py: ai_enhance adds its own H1 question to the
