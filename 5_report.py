@@ -1710,6 +1710,7 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
   <div class="tab" onclick="switchTab('phones',this)">☎ Phones <span class="tc" id="tc-ph">0</span></div>
   <div class="tab" onclick="switchTab('aifacts',this)">🤖 AI Facts <span class="tc" id="tc-af">0</span></div>
   <div class="tab" onclick="switchTab('pdfs',this)">📄 PDFs <span class="tc" id="tc-pd">0</span></div>
+  <div class="tab" onclick="switchTab('edits',this)">✏️ Text edits <span class="tc" id="tc-te">0</span></div>
 </div>
 <div id="controls">
   <input type="text" id="search" placeholder="Search URLs, titles, text…" oninput="filterTable()" />
@@ -1940,6 +1941,23 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
   </tr></thead><tbody id="pd-body"></tbody></table></div>
 </div>
 
+<!-- TEXT EDITS -->
+<div id="panel-edits" class="panel">
+  <div style="margin-bottom:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>Text edits for kept pages with $ mentions</b>
+    <label style="font-size:11px"><input type="checkbox" id="te-all" onchange="renderEdits()" /> also show kept pages with no $</label>
+    <input id="te-q" placeholder="Search page…" oninput="renderEdits()" style="width:200px" />
+    <button onclick="exportEditsCsv()" style="padding:2px 10px;cursor:pointer" title="One row per page, with find_1/replace_1 … find_12/replace_12. 6e_money_worklist.py --compile-pairs reads this.">&darr; Export text edits CSV</button>
+    <span id="te-count" style="font-size:11px;color:#666"></span>
+  </div>
+  <div style="margin:0 0 6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:11px;background:#f0f7ff;border:1px solid #9cc2ee;border-radius:4px;padding:4px 8px">
+    <b>Pricing buttons</b> — click into a <b>With this</b> box, then click a button to insert its code:
+    <span id="te-btns" style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>
+  </div>
+  <p style="font-size:11px;color:#555;margin:0 0 6px">Open the page, copy the chunk you want changed into <b>Replace this</b>, and the new wording into <b>With this</b>. Leave <b>With this</b> empty to <b>remove</b> the chunk. Up to 12 per page. In the new text, <code>{{link|anchor text}}</code> makes a link to the Pricing page path (Remap Helper), and <code>{{link:/path|anchor text}}</code> links to a path you give. Entries save in this browser as you type.</p>
+  <div style="max-height:calc(100vh - 250px);overflow:auto"><table><thead id="te-head"></thead><tbody id="te-body"></tbody></table></div>
+</div>
+
 <!-- PRICES -->
 <div id="panel-prices" class="panel">
   <div style="margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -2061,6 +2079,9 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
       <input id="nav-add-src" placeholder="Source PDF URL or path (optional)" style="width:230px" title="If this page will be built from a PDF, the PDF's current URL or path. Old links to the PDF will be pointed at this page." />
       <button onclick="navAddNeeded()" style="cursor:pointer;padding:1px 8px">+ Add</button></span>
     <button class="sbtn" onclick="exportRemapCsv()" title="Every page with a new path set (kept or not): old URL, old path, new path, status, title, note. This is the file the link scan will read.">&darr; Export full remap CSV</button>
+    <span style="display:inline-flex;gap:4px;align-items:center;background:#f0f7ff;border:1px solid #9cc2ee;border-radius:4px;padding:2px 6px">💲 Pricing page path:
+      <input id="mon-link" placeholder="/pricing (where $ mentions will point)" style="width:210px" oninput="setMoneyLink(this.value)" title="Default new-site page that 'Link to pricing' pages send readers to. Can be a page you list under Add page needed." />
+      <button class="sbtn" onclick="exportMoneyCsv()" title="Kept pages that have $ mentions: new path, count, tags and the plan you chose (edit text / link to pricing / keep). 6e_money_worklist.py reads this to build a per-mention edit sheet.">&darr; Export money plan CSV</button></span>
     <span id="remap-summary" style="font-size:11px;color:#888"></span>
   </div>
   <div id="remap-tree" style="background:#fff;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.08);overflow:hidden"></div>
@@ -2455,7 +2476,11 @@ function renderSitemap(){
 const LSR=LS+'-remap';
 const REMAPS=(function(){ try{ return JSON.parse(localStorage.getItem(LSR)||'{}')||{}; }catch(e){ return {}; } })();
 function saveRemaps(){ try{ localStorage.setItem(LSR,JSON.stringify(REMAPS)); }catch(e){} }
-function setRemap(url,val){ val=val.trim(); if(val) REMAPS[url]=val; else delete REMAPS[url]; saveRemaps(); }
+function setRemap(url,val,dropSame){
+  val=val.trim();
+  // Remap Helper boxes start filled with the current path; a value equal to it is "no change", so it is not stored
+  if(dropSame){ try{ if(val.replace(/[/]+$/,'').toLowerCase()===navPathOf(url).toLowerCase()) val=''; }catch(e){} }
+  if(val) REMAPS[url]=val; else delete REMAPS[url]; saveRemaps(); }
 function remapStatus(r){ const d=D[r.url]||{}; return d.kept?'kept':d.dismissed?'dismissed':'undecided'; }
 function exportRemapCsv(){
   const rows=[['old_url','old_path','new_path','status','title','note']];
@@ -2550,9 +2575,100 @@ function navEditNeeded(el){
   saveNav(); renderRemap();
 }
 function navDelNeeded(p){ NAVX.needed=NAVX.needed.filter(n=>n.path!==p); saveNav(); renderRemap(); }
+// ── Money plan: what to do about $ mentions on each kept page (saved in the browser) ──
+const LSM=LS+'-money';
+const MON=(function(){ try{ return JSON.parse(localStorage.getItem(LSM)||'{}')||{}; }catch(e){ return {}; } })();
+function saveMon(){ try{ localStorage.setItem(LSM,JSON.stringify(MON)); }catch(e){} }
+function setMoney(url,v){ if(v) MON[url]={plan:v}; else delete MON[url]; saveMon(); remapSummary(); }
+function setMoneyLink(v){ MON._link=(v||'').trim(); saveMon(); }
+function moneyCell(r){
+  const n=r.price_n||0;
+  if(!n) return '<span style="width:170px;flex-shrink:0"></span>';
+  const cur=(MON[r.url]||{}).plan||'';
+  const opt=(v,t)=>'<option value="'+v+'"'+(cur===v?' selected':'')+'>'+t+'</option>';
+  const tip=(r.price_living?'Living-cost $. ':'')+'Tags: '+(r.price_tags||'none');
+  return '<span style="width:170px;flex-shrink:0;white-space:nowrap" title="'+hx(tip)+'"><b style="color:#b45309;font-size:11px">'+(r.price_living?'🏠':'💲')+n+'</b> '
+    +'<select data-url="'+hx(r.url)+'" onchange="setMoney(this.dataset.url,this.value)" style="font-size:11px;width:118px">'
+    +opt('','plan…')+opt('edit','Edit the text')+opt('link','Link to pricing')+opt('keep','Keep as is')+'</select></span>';
+}
+function exportMoneyCsv(){
+  const rows=[['url','title','new_path','price_mentions','living_cost','tags','plan','link_to']];
+  const dflt=MON._link||'';
+  navTree().out.forEach(x=>{ const r=x.r; if(!r||!(r.price_n>0)) return;
+    const pl=(MON[r.url]||{}).plan||'';
+    rows.push([r.url,r.title||'',x.p,r.price_n,r.price_living?'YES':'',r.price_tags||'',pl,pl==='link'?dflt:'']); });
+  if(rows.length<=1){ alert('No kept pages with $ mentions yet.'); return; }
+  dlCsv(rows,'ftj_money_plan.csv');
+}
+// ── Text edits tab: up to 12 "replace this / with this" pairs per kept page ──
+const LSE=LS+'-textedits', TE_N=12;
+const TE=(function(){ try{ return JSON.parse(localStorage.getItem(LSE)||'{}')||{}; }catch(e){ return {}; } })();
+function saveTE(){ try{ localStorage.setItem(LSE,JSON.stringify(TE)); }catch(e){} }
+// Pricing buttons: [button text, slug]. Clicking one inserts {{button:slug|text}} into the With-this box you last used.
+const TE_BTNS=[['Pricing','/pricing'],['Bristol Pricing','/pricing/bristol-view-2027'],['Duplex Pricing','/pricing/duplexes-2027'],
+  ['FTJ Building Pricing','/pricing/ftj-2027'],['Garden Apartments Pricing','/pricing/garden-apartments-2027'],
+  ['Lillian Pratt Pricing','/pricing/lillian-pratt-2027'],['Memory Care Pricing','/pricing/memory-care-2027'],
+  ['Skilled Nursing Pricing','/pricing/skilled-nursing-2027']];
+let TE_LAST=null;
+document.addEventListener('focusin',e=>{ if(e.target&&e.target.tagName==='TEXTAREA'&&e.target.dataset.k) TE_LAST=e.target; });
+function teInsertBtn(b){
+  const el=TE_LAST;
+  if(!el||!document.body.contains(el)||el.dataset.k!=='r'){ alert('Click into a "With this" box first, then pick the button.'); return; }
+  const code='{{button:'+b.dataset.p+'|'+b.dataset.t+'}}';
+  const s=el.selectionStart==null?el.value.length:el.selectionStart, e2=el.selectionEnd==null?s:el.selectionEnd;
+  el.value=el.value.slice(0,s)+code+el.value.slice(e2);
+  el.focus(); el.selectionStart=el.selectionEnd=s+code.length; teSet(el);
+}
+function teFilled(u){ return (TE[u]||[]).filter(x=>x&&(x.f||'').trim()).length; }
+function teBadge(){ const el=document.getElementById('tc-te'); if(el) el.textContent=Object.keys(TE).filter(u=>teFilled(u)>0).length; }
+function teSet(el){
+  const u=el.dataset.u, i=+el.dataset.i, k=el.dataset.k;
+  const a=TE[u]=TE[u]||[]; while(a.length<=i) a.push({f:'',r:''});
+  (a[i]=a[i]||{f:'',r:''})[k]=el.value;
+  if(!a.some(x=>x&&((x.f||'').trim()||(x.r||'').trim()))) delete TE[u];
+  saveTE(); teBadge(); teCount();
+}
+function teCount(){
+  const el=document.getElementById('te-count'); if(!el) return;
+  const pages=Object.keys(TE).filter(u=>teFilled(u)>0);
+  el.textContent=pages.length+' page(s) with edits · '+pages.reduce((s,u)=>s+teFilled(u),0)+' replacement(s)';
+}
+function renderEdits(){
+  const head=document.getElementById('te-head'), body=document.getElementById('te-body'); if(!head||!body) return;
+  const all=document.getElementById('te-all').checked, q=(document.getElementById('te-q').value||'').toLowerCase();
+  document.getElementById('te-btns').innerHTML=TE_BTNS.map(b=>'<button data-p="'+hx(b[1])+'" data-t="'+hx(b[0])+'" onmousedown="event.preventDefault()" onclick="teInsertBtn(this)" style="cursor:pointer;padding:1px 8px;border:1px solid #1F3864;background:#fff;border-radius:10px;font-size:11px" title="Inserts a button linking to '+hx(b[1])+'">'+hx(b[0])+'</button>').join('');
+  let h='<tr><th style="min-width:260px;position:sticky;left:0;background:#1F3864;z-index:2">Page (opens live)</th><th>$</th>';
+  for(let i=1;i<=TE_N;i++) h+='<th style="min-width:210px">Replace this #'+i+'</th><th style="min-width:210px">With this #'+i+'</th>';
+  head.innerHTML=h+'</tr>';
+  const rows=INV.filter(r=>(D[r.url]||{}).kept&&(all||r.price_n>0)&&(!q||((r.title||'')+' '+r.url).toLowerCase().indexOf(q)>=0))
+    .sort((a,b)=>(b.price_n||0)-(a.price_n||0)||(a.url<b.url?-1:1));
+  body.innerHTML=rows.map(r=>{
+    const a=TE[r.url]||[];
+    let c='<tr><td style="position:sticky;left:0;background:#fff;z-index:1"><a href="'+hx(r.url)+'" target="_blank" style="font-weight:bold;font-size:11px">'+hx(r.title||r.url)+'</a><br><span class="url-hint">'+hx(navPathOf(r.url))+'</span></td>'
+      +'<td style="text-align:center;font-weight:bold;color:#b45309">'+(r.price_n||'')+'</td>';
+    for(let i=0;i<TE_N;i++){ const x=a[i]||{f:'',r:''};
+      c+='<td><textarea rows="2" data-u="'+hx(r.url)+'" data-i="'+i+'" data-k="f" onchange="teSet(this)" style="width:200px;font-size:11px">'+hx(x.f)+'</textarea></td>'
+        +'<td><textarea rows="2" data-u="'+hx(r.url)+'" data-i="'+i+'" data-k="r" onchange="teSet(this)" style="width:200px;font-size:11px" placeholder="'+(x.f&&!x.r?'(removed)':'')+'">'+hx(x.r)+'</textarea></td>'; }
+    return c+'</tr>';
+  }).join('')||'<tr><td colspan="26" style="padding:20px;color:#888">No kept pages with $ mentions yet.</td></tr>';
+  teBadge(); teCount();
+}
+function exportEditsCsv(){
+  const hdr=['url','title','new_path','link_to'];
+  for(let i=1;i<=TE_N;i++){ hdr.push('find_'+i,'replace_'+i); }
+  const rows=[hdr];
+  INV.forEach(r=>{ if(!teFilled(r.url)) return;
+    const a=TE[r.url]||[]; const row=[r.url,r.title||'',navEff(r),MON._link||''];
+    for(let i=0;i<TE_N;i++){ const x=a[i]||{}; row.push((x.f||'').trim(),x.r||''); }
+    rows.push(row); });
+  if(rows.length<=1){ alert('No text edits entered yet.'); return; }
+  dlCsv(rows,'ftj_text_edits.csv');
+}
 function remapSummary(){
   const t=navTree(); const el=document.getElementById('remap-summary'); if(!el) return;
-  el.textContent=t.keptN+' kept pages · '+NAVX.needed.length+' page(s) needed · '+t.missingN+' missing parents · '+Object.values(REMAPS).filter(v=>v).length+' remaps set';
+  const kp=INV.filter(r=>(D[r.url]||{}).kept&&r.price_n>0), pl=kp.filter(r=>(MON[r.url]||{}).plan).length;
+  el.textContent=t.keptN+' kept pages · '+NAVX.needed.length+' page(s) needed · '+t.missingN+' missing parents · '+Object.values(REMAPS).filter(v=>v).length+' remaps set · 💲 '+pl+' of '+kp.length+' money pages planned';
+  const ml=document.getElementById('mon-link'); if(ml&&document.activeElement!==ml) ml.value=MON._link||'';
 }
 function exportNavCsv(){
   const t=navTree(); const rows=[['order','depth','old_path','new_path','title','kind','source_pdf']];
@@ -2572,6 +2688,7 @@ function renderRemap(){
     +'<span style="width:52px" title="Use the arrows to move a row by hand. Clicking a heading sorts and replaces the hand order on screen">Order</span>'
     +'<span style="flex:1;cursor:pointer" data-k="url" onclick="navSort(this.dataset.k)" title="Sort A-Z, then Z-A, then back to your hand order">Current URL / Path'+hd('url')+'</span>'
     +'<span style="width:300px;cursor:pointer" data-k="new" onclick="navSort(this.dataset.k)" title="Sort by new path">New path (leave blank = keep as-is)'+hd('new')+'</span>'
+    +'<span style="width:170px;flex-shrink:0" title="Pages with $ mentions: choose what to do about them (edit the text, link to the pricing page, or keep)">💲 Money plan</span>'
     +'<span style="width:80px;text-align:right;cursor:pointer" data-k="sess" onclick="navSort(this.dataset.k)" title="Sort by sessions">Sessions'+hd('sess')+'</span></div>';
   const arrows=p=>'<span style="width:52px;flex-shrink:0;white-space:nowrap"><button data-p="'+hx(p)+'" onclick="navMove(this.dataset.p,-1)" style="cursor:pointer;padding:0 5px" title="Move up among its siblings">▲</button><button data-p="'+hx(p)+'" onclick="navMove(this.dataset.p,1)" style="cursor:pointer;padding:0 5px" title="Move down among its siblings">▼</button></span>';
   const rows=t.out.map(x=>{
@@ -2579,18 +2696,19 @@ function renderRemap(){
     const tick=x.depth>0?'<span style="color:#bbb;margin-right:4px;flex-shrink:0">└─</span>':'';
     if(x.missing){
       return '<div class="remap-node missing" style="'+pad+'">'+arrows(x.p)+tick+'<span style="flex:1;color:#e74c3c">⚠ <b>'+hx(x.p)+'</b> <small>(no page here — needed as parent)</small></span>'
-        +'<span style="width:300px;font-size:10px;color:#e74c3c">Create this page in new site, or use Add page needed above</span><span style="width:80px"></span></div>';
+        +'<span style="width:300px;font-size:10px;color:#e74c3c">Create this page in new site, or use Add page needed above</span><span style="width:170px;flex-shrink:0"></span><span style="width:80px"></span></div>';
     }
     if(x.need){
       return '<div class="remap-node" style="'+pad+';background:#fff8e1;border-left:3px solid #f0a020">'+arrows(x.p)+tick+'<span style="flex:1;display:flex;gap:4px;flex-wrap:wrap;align-items:center"><span style="color:#b45309;white-space:nowrap;font-weight:bold">(page needed)</span>'
           +'<input data-p="'+hx(x.p)+'" data-f="title" value="'+hx(x.need.title||'')+'" placeholder="Title" onchange="navEditNeeded(this)" style="width:170px" title="Edit the title" />'
           +'<input data-p="'+hx(x.p)+'" data-f="path" value="'+hx(x.p)+'" placeholder="/path" onchange="navEditNeeded(this)" style="width:230px;font-family:monospace" title="Edit the path this page will live at" />'
           +'<input data-p="'+hx(x.p)+'" data-f="src" value="'+hx(x.need.src||'')+'" placeholder="Source PDF URL or path (optional)" onchange="navEditNeeded(this)" style="width:230px" title="Add or change the PDF this page is built from" /></span>'
-        +'<span style="width:300px"><button data-p="'+hx(x.p)+'" onclick="navDelNeeded(this.dataset.p)" style="cursor:pointer;padding:1px 8px">✕ Remove</button></span><span style="width:80px"></span></div>';
+        +'<span style="width:300px"><button data-p="'+hx(x.p)+'" onclick="navDelNeeded(this.dataset.p)" style="cursor:pointer;padding:1px 8px">✕ Remove</button></span><span style="width:170px;flex-shrink:0"></span><span style="width:80px"></span></div>';
     }
     const r=x.r, cur=REMAPS[r.url]||'';
     return '<div class="remap-node kept" style="'+pad+'">'+arrows(x.p)+tick+'<span style="flex:1;min-width:0"><a href="'+hx(r.url)+'" target="_blank" style="font-weight:'+(x.depth===0?'bold':'normal')+';font-size:11px">'+hx(r.title||x.p.split('/').pop()||'/')+'</a> <span class="remap-orig">'+hx(navPathOf(r.url))+'</span>'+(x.p!==navPathOf(r.url)?' <span style="color:#1F3864;font-size:10px">→ '+hx(x.p)+'</span>':'')+'</span>'
-      +'<input class="remap-slug" placeholder="'+hx(navPathOf(r.url))+'" value="'+hx(cur)+'" data-url="'+hx(r.url)+'" oninput="setRemap(this.dataset.url,this.value);remapSummary()" onchange="renderRemap()" title="Type the new path, then press Enter or click away: the page moves to its new place in the tree" />'
+      +'<input class="remap-slug" placeholder="'+hx(navPathOf(r.url))+'" value="'+hx(cur||navPathOf(r.url))+'" data-url="'+hx(r.url)+'" oninput="setRemap(this.dataset.url,this.value,true);remapSummary()" onchange="renderRemap()" title="Type the new path, then press Enter or click away: the page moves to its new place in the tree" />'
+      +moneyCell(r)
       +'<span style="width:80px;text-align:right;font-size:11px;color:#27ae60">'+fmt(r.sess_lt)+'</span></div>';
   });
   el.innerHTML=header+rows.join('');
@@ -3050,7 +3168,7 @@ function initExtra(){
   document.getElementById('tc-pr').textContent=EXTRA.prices.length;
   document.getElementById('tc-ph').textContent=EXTRA.phones.filter(r=>r.status==='UNKNOWN').length;
   document.getElementById('tc-af').textContent=EXTRA.facts.length;
-  pdBadge();
+  pdBadge(); teBadge();
 }
 function renderPrices(){
   const tag=document.getElementById('pr-tag').value, sg=document.getElementById('pr-sug').value;
@@ -3133,6 +3251,7 @@ function switchTab(p,el){
   if(p==='phones'){renderPhones();return;}
   if(p==='aifacts'){renderFacts();return;}
   if(p==='pdfs'){renderPdfs();return;}
+  if(p==='edits'){renderEdits();return;}
   if(p==='remap'){renderRemap();return;}
   if(p==='keeper'||p==='dismissed'){refreshDecisionLists();return;}
   filterTable();
