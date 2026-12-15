@@ -209,6 +209,25 @@ MEDIA_OG_MANIFEST   = os.path.join(DATA_DIR, "06_media_og_manifest.json")   # Ma
 MEDIA_RENAME_MAP    = os.path.join(DATA_DIR, "06_media_rename_map.json")     # Map 2 (merged, per kept image)
 MEDIA_MAP_FILE      = os.path.join(DATA_DIR, "06_media_map.json")            # og_url → {url,id}; consumed by map_image
 MEDIA_RECONCILE_CSV = os.path.join(OUTPUT_DIR, "06_media_reconcile_report.csv")
+# Media gates (media_gates.py): an existing alt text is kept only if it has at least ALT_MIN_WORDS words, does not end
+# in an image extension and is not just the file name; otherwise Phoso's caption is used.
+ALT_MIN_WORDS      = 4
+# Name-spelling gate: {misspelling: correct}. Applied to alt text, descriptions and the file names made from them.
+# The old site's gallery captions spell the building "Lilian Pratt"; it is "Lillian Pratt".
+NAME_FIXES         = {"Lilian Pratt": "Lillian Pratt", "Lilian-Pratt": "Lillian-Pratt"}
+# Existing alt text / captions found on the old site, {og_url: text}; filled by 6b_media_page.py, read by phoso_bridge.
+# True = when an existing old-site alt text passes the gate, the new file name is made from it too (it names the place).
+# How alt text is chosen in phoso_bridge --reconcile:
+#   "fused"    = LLM writes it from the Florence caption + the page title/text (media_gates.fuse_alt); falls back to
+#                the old site's alt (if it passes the gate), then to the plain Florence caption.
+#   "existing" = old site's alt if it passes the gate, else the Florence caption.
+MEDIA_ALT_MODE = "fused"
+# Pass the old site's short label (e.g. "Dining Room") to the alt-text writer as a hint for the kind of room.
+MEDIA_USE_STAFF_LABEL = True
+# {og_url: {"title":..., "text":...}} - the page each image appears on; written by 6b_media_page.py.
+MEDIA_PAGE_CONTEXT = os.path.join(DATA_DIR, "06_media_page_context.json")
+MEDIA_NAME_FROM_EXISTING = True
+MEDIA_OG_ALTS      = os.path.join(DATA_DIR, "06_media_og_alts.json")
 PHASE_MULTI_DIRNAME = "_multi"   # Phoso's dual-category duplicate folder — skipped in reconcile
 
 # ── Phase 2 run behaviour ─────────────────────────────────────
@@ -241,6 +260,10 @@ SIDEBAR_BUTTON_TEXTS = ["schedule a tour"]
 # page content, so with a title-H1 theme every enhanced page has TWO H1s. This is an assumption:
 # confirm against the new third-party theme, then set False if it does not render the title as an h1.
 THEME_RENDERS_TITLE_H1 = True
+# The AI question heading that ai_enhance_pages.py adds is an H2 (the theme prints the title as the one H1). Decided 2026-12-15.
+AI_QUESTION_HEADING_LEVEL = 2
+# Where the installed theme lives (only needed to refresh theme_vocab.json; the snapshot in the repo is used otherwise).
+THEME_DIR = os.environ.get("FTJ_THEME_DIR", "")   # e.g. ...\wp-content\themes\ftj-2026
 
 # ── Blog Categories ───────────────────────────────────────────
 CATEGORY_MAP = {

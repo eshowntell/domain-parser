@@ -53,6 +53,7 @@ import config
 from utils import setup_logging
 
 log = setup_logging("phoso_bridge")
+import media_gates
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
 
@@ -270,6 +271,15 @@ def _join(final_phash, og_index):
     return tied[0], best, "matched"
 
 
+def _load_og_alts():
+    """Existing alt text / captions from the old site, {og_url: text} (written by 6b_media_page.py). {} if none."""
+    path = getattr(config, "MEDIA_OG_ALTS", "")
+    if path and os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
 def cmd_reconcile(phoso_dir, test_mode):
     log.info("=" * 65)
     log.info("phoso_bridge --reconcile")
@@ -285,12 +295,19 @@ def cmd_reconcile(phoso_dir, test_mode):
     rename_map = []
     report_rows = []
     used_names = set()
+    og_alts = _load_og_alts()
+    og_ctx = {}
+    if getattr(config, "MEDIA_PAGE_CONTEXT", "") and os.path.exists(config.MEDIA_PAGE_CONTEXT):
+        with open(config.MEDIA_PAGE_CONTEXT, encoding="utf-8") as f:
+            og_ctx = json.load(f)
     counts = {"matched": 0, "ambiguous": 0, "orphan": 0,
-              "florence": 0, "template": 0, "none": 0, "total": 0}
+              "florence": 0, "template": 0, "none": 0, "total": 0,
+              "alt_existing": 0, "alt_fused": 0, "alt_existing_rejected": 0, "name_fixes": 0}
 
     for path, category in iter_final_images(phoso_dir):
         counts["total"] += 1
         caption = _read_caption(path)
+        caption, cap_fixes = media_gates.fix_names(caption)          # name-spelling gate
         csource = _caption_source(caption)
         counts[csource] += 1
 
@@ -301,7 +318,7 @@ def cmd_reconcile(phoso_dir, test_mode):
             stem = category_slug(category)          # template/none → reliable fallback
         new_name = _dedupe(stem, path.suffix.lower(), used_names)
 
-        alt_text = caption[:125] if csource == "florence" else ""
+        alt_text = media_gates.trim_alt(caption) if csource == "florence" else ""
 
         rec = {
             "final_local_path": str(path),
@@ -311,6 +328,9 @@ def cmd_reconcile(phoso_dir, test_mode):
             "ocr":              "",
             "new_name":         new_name,
             "alt_text":         alt_text,
+            "alt_source":       "florence" if alt_text else "none",
+            "alt_flag":         "",
+            "name_fixes":       list(cap_fixes),
             "description":      caption if csource == "florence" else "",
             "phash":            str(_phash(path) or ""),
             # og fields (filled by join)
@@ -335,6 +355,40 @@ def cmd_reconcile(phoso_dir, test_mode):
                 rec["og_name"] = entry.get("og_name", "")
                 rec["og_library_path"] = entry.get("og_library_path", "")
 
+        # ── Alt text: fused (LLM from Florence caption + page text) > old alt if it passes the gate > plain caption ──
+        existing = og_alts.get(rec["og_url"], "") if rec["og_url"] else ""
+        rec["existing_alt"] = existing
+        ex_ok, ex_fixes = False, []
+        if existing:
+            existing, ex_fixes = media_gates.fix_names(existing)      # name-spelling gate
+            ex_ok, why = media_gates.alt_ok(existing, rec["og_name"])
+            if not ex_ok:
+                rec["alt_flag"] = f"existing alt rejected: {why}"
+                counts["alt_existing_rejected"] += 1
+        chosen, source = "", ""
+        ctx = og_ctx.get(rec["og_url"]) if rec["og_url"] else None
+        if getattr(config, "MEDIA_ALT_MODE", "existing") == "fused" and csource == "florence" and ctx:
+            chosen = media_gates.fuse_alt(caption, ctx.get("title", ""), ctx.get("text", ""),
+                                          label=media_gates.staff_label(existing) if getattr(config, "MEDIA_USE_STAFF_LABEL", True) else "")
+            if chosen:
+                source = "fused"
+                counts["alt_fused"] += 1
+            else:
+                rec["alt_flag"] = (rec["alt_flag"] + "; " if rec["alt_flag"] else "") + "fuse failed"
+        if not chosen and ex_ok:
+            chosen, source = media_gates.trim_alt(existing), "existing"
+            counts["alt_existing"] += 1
+            rec["name_fixes"] = ex_fixes
+        if chosen:
+            rec["alt_text"], rec["alt_source"] = chosen, source
+            rec["description"] = chosen if source == "fused" else (existing if source == "existing" else rec["description"])
+            if getattr(config, "MEDIA_NAME_FROM_EXISTING", True) and seo_slug(chosen):
+                used_names.discard(rec["new_name"].lower())
+                rec["new_name"] = _dedupe(seo_slug(chosen), path.suffix.lower(), used_names)
+        if not rec["alt_text"]:
+            rec["alt_flag"] = (rec["alt_flag"] + "; " if rec["alt_flag"] else "") + "NO ALT TEXT"
+        counts["name_fixes"] += len(rec["name_fixes"])
+
         rename_map.append(rec)
         report_rows.append({
             "final_local_path": rec["final_local_path"],
@@ -342,6 +396,11 @@ def cmd_reconcile(phoso_dir, test_mode):
             "new_name":         rec["new_name"],
             "caption_source":   rec["caption_source"],
             "caption":          rec["caption"][:120],
+            "alt_source":       rec["alt_source"],
+            "alt_text":         rec["alt_text"],
+            "existing_alt":     rec.get("existing_alt", ""),
+            "alt_flag":         rec["alt_flag"],
+            "name_fixes":       "; ".join(rec["name_fixes"]),
             "join_status":      rec["join_status"],
             "join_distance":    rec["join_distance"],
             "og_url":           rec["og_url"],
@@ -362,6 +421,7 @@ def cmd_reconcile(phoso_dir, test_mode):
     with open(config.MEDIA_RECONCILE_CSV, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["final_local_path", "final_category",
                             "new_name", "caption_source", "caption",
+                            "alt_source", "alt_text", "existing_alt", "alt_flag", "name_fixes",
                             "join_status", "join_distance", "og_url"])
         w.writeheader()
         w.writerows(report_rows)
@@ -370,6 +430,8 @@ def cmd_reconcile(phoso_dir, test_mode):
     log.info(f"\n  Images:        {counts['total']}")
     log.info(f"  Caption source: florence={counts['florence']}  "
              f"template={counts['template']}  none={counts['none']}")
+    log.info(f"  Alt text:      fused={counts['alt_fused']}  kept existing={counts['alt_existing']}  existing rejected={counts['alt_existing_rejected']}  "
+             f"name fixes={counts['name_fixes']}")
     if not test_mode:
         log.info(f"  Join:          matched={counts.get('matched',0)}  "
                  f"ambiguous={counts.get('ambiguous',0)}  orphan={counts.get('orphan',0)}")

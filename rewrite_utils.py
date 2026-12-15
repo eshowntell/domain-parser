@@ -108,21 +108,9 @@ BLOCK_TEMPLATES = {
   <hr class="wp-block-separator has-alpha-channel-opacity"/>
   <!-- /wp:separator -->""",
 
-    "html_bio": """\
-  <!-- wp:html -->
-  <div class="ftj-bio">
-    <div class="ftj-bio-photo"><img src="URL" alt="Name"/></div>
-    <div class="ftj-bio-text">
-      <p class="ftj-bio-name">Full Name</p>
-      <p class="ftj-bio-title">Job Title</p>
-      <div class="ftj-bio-body"><p>Bio text.</p></div>
-    </div>
-  </div>
-  <!-- /wp:html -->""",
-
     "group_tan": """\
-  <!-- wp:group {"style":{"color":{"background":"#f9f5e9"}},"layout":{"type":"constrained"}} -->
-  <div class="wp-block-group has-background" style="background-color:#f9f5e9">
+  <!-- wp:group {"backgroundColor":"light_tan","layout":{"type":"constrained"}} -->
+  <div class="wp-block-group has-light-tan-background-color has-background">
   ...blocks...
   </div>
   <!-- /wp:group -->""",
@@ -140,10 +128,10 @@ def core_block_reference() -> str:
 Paragraph:
 {BLOCK_TEMPLATES['paragraph']}
 
-Heading H2 (first main section only):
+Heading H2 (each main section):
 {BLOCK_TEMPLATES['heading_h2']}
 
-Heading H3 (all subsequent sections):
+Heading H3 (sub-points within a section):
 {BLOCK_TEMPLATES['heading_h3']}
 
 List:
@@ -177,10 +165,7 @@ Quote / testimonial:
 Separator:
 {BLOCK_TEMPLATES['separator']}
 
-Custom HTML block (for ftj-bio and other custom CSS structures):
-{BLOCK_TEMPLATES['html_bio']}
-
-Group with background color (tan):
+Group with a theme background color (light tan band):
 {BLOCK_TEMPLATES['group_tan']}"""
 
 

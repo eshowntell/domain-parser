@@ -31,6 +31,7 @@ import requests
 sys.path.insert(0, os.path.dirname(__file__))
 import config
 from utils import setup_logging
+import theme_lint
 from rewrite_utils import count_h1
 
 log = setup_logging("upload_pages")
@@ -224,6 +225,7 @@ def main():
 
     ok = failed = skipped = 0
     h1_multi, h1_theme_double = [], []   # double-H1 gate
+    lint_bad = []                         # pages with theme-lint errors (warning only)
 
     for i, page in enumerate(pages, 1):
         slug  = page.get("new_slug", "?")
@@ -246,6 +248,11 @@ def main():
             h1_multi.append(slug)
         elif n_h1 == 1 and getattr(config, "THEME_RENDERS_TITLE_H1", True):
             h1_theme_double.append(slug)
+
+        errs = [m for sev, _, m in theme_lint.lint(page.get("rewritten_content", "")) if sev == "error"]
+        if errs:
+            log.warning(f"    THEME-LINT: {len(errs)} error(s): {'; '.join(errs[:3])}")
+            lint_bad.append(slug)
 
         parent_id = find_parent_id(page, dry_run)
         post_id   = post_page(page, parent_id, args.status, dry_run)
@@ -272,6 +279,8 @@ def main():
     log.info(f"  Uploaded: {ok}  Failed: {failed}  Skipped: {skipped}")
     if h1_multi:
         log.warning(f"  ⚠ DOUBLE-H1 GATE: {len(h1_multi)} page(s) have 2+ H1s in their content: {h1_multi[:10]}")
+    if lint_bad:
+        log.warning(f"  THEME-LINT: {len(lint_bad)} page(s) have errors the theme will not render as intended: {lint_bad[:10]} (run theme_lint.py for the list)")
     if h1_theme_double:
         log.warning(f"  ⚠ DOUBLE-H1 GATE: {len(h1_theme_double)} page(s) have an H1 in the content and "
                     f"config.THEME_RENDERS_TITLE_H1 is True — the theme's title H1 makes TWO H1s on each.")

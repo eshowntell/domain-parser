@@ -175,75 +175,73 @@ def detect_page_type(url: str, title: str = "", headings: str = "") -> str:
 
 # Maps page_type → (layout_hint, css_classes_hint, block_hints, notes)
 PAGE_TYPE_CONFIG = {
+    # css_classes are retired (the theme has none of the old ftj-* classes); layouts use core blocks and the theme's own colors/styles.
+    # NO PRICES anywhere: where the source had prices, the text already carries a [[FTJ_BUTTON|...]] token. Keep it as written.
     "hero": {
         "layout_hint": "hero-page",
-        "css_classes": ["ftj-cta-banner", "ftj-heading-accent", "ftj-bg-tan"],
+        "css_classes": [],
         "extra_blocks": ["wp:cover", "wp:buttons"],
-        "notes": "Opening paragraph with mission/warmth. Key highlights as short list. Closing CTA button linking to /contact.",
+        "notes": "Opening paragraph with mission/warmth. Key highlights as a short list. Closing CTA button linking to /contact.",
     },
     "living-option": {
         "layout_hint": "location-page",
-        "css_classes": ["ftj-content-sidebar", "ftj-section-guide", "ftj-cta-banner", "ftj-img-text"],
-        "extra_blocks": ["wp:columns", "wp:table", "wp:buttons"],
-        "notes": "Intro paragraph. H2 sections for key features/amenities. If pricing is mentioned preserve it exactly. Closing CTA. Use wp:columns for any side-by-side image+text layouts.",
+        "css_classes": [],
+        "extra_blocks": ["wp:columns", "wp:media-text", "wp:table", "wp:buttons"],
+        "notes": "Intro paragraph. H2 sections for key features and amenities. Use Columns or Media & Text for side-by-side image and text. Do not write any prices or dollar amounts; keep any [[FTJ_BUTTON|...]] token exactly as given. Closing CTA button.",
     },
     "team": {
         "layout_hint": "team-page",
-        "css_classes": ["ftj-bio", "ftj-bio-photo", "ftj-bio-name", "ftj-bio-title", "ftj-bio-body"],
-        "extra_blocks": ["wp:columns"],
+        "css_classes": [],
+        "extra_blocks": ["wp:media-text", "wp:columns"],
         "notes": (
-            "For each person: wrap in a div with class 'ftj-bio'. "
-            "Inside: div.ftj-bio-photo for the image, div.ftj-bio-text containing "
-            "p.ftj-bio-name, p.ftj-bio-title, and div.ftj-bio-body for the bio paragraph. "
-            "Use wp:html blocks for the ftj-bio divs since these use custom HTML structure."
+            "For each person use one Media & Text block (photo on the left, text on the right): name as an H3, job title as a "
+            "short paragraph, then the bio paragraph(s). Keep every name, title and bio exactly as in the source. "
+            "(A dedicated bio-card pattern is planned and will replace this.)"
         ),
     },
     "faq": {
         "layout_hint": "list-page",
-        "css_classes": ["ftj-section-heading", "ftj-bg-tan"],
+        "css_classes": [],
         "extra_blocks": ["wp:details"],
-        "notes": "Use wp:details blocks for each Q&A pair. Group related questions under H2 section headers.",
+        "notes": "Use a wp:details block for each question and answer (the theme styles it as an accordion). Group related questions under H2 section headings.",
     },
     "quiz": {
-        "layout_hint": "quiz-placeholder",
-        "css_classes": ["ftj-cta-banner", "ftj-bg-tan"],
+        "layout_hint": "quiz-embed",
+        "css_classes": [],
         "extra_blocks": ["wp:buttons"],
         "notes": (
-            "QUIZ PAGE: The original page had an interactive quiz. "
-            "Generate a static informational page covering the same topic. "
-            "Include: intro paragraph explaining the topic, H2 sections with key signs/indicators as a wp:list, "
-            "a closing paragraph encouraging the reader to contact FTJ, "
-            "and a CTA button linking to /contact. "
-            "Add an HTML comment at the top: <!-- QUIZ PLACEHOLDER: original quiz functionality not yet implemented -->"
+            "SURVEY PAGE: the interactive survey is a Roobrik widget. The source text carries a [[FTJ_ROOBRIK|key]] token; keep it "
+            "exactly, on its own line, in the page body. Write a short intro (2-3 sentences) above it and a closing paragraph "
+            "inviting the reader to contact Franke Tobey Jones, with a CTA button to /contact. Do not write a placeholder comment."
         ),
     },
     "pricing": {
         "layout_hint": "list-page",
-        "css_classes": ["ftj-section-heading", "ftj-bg-tan", "ftj-cta-banner"],
-        "extra_blocks": ["wp:table", "wp:buttons"],
-        "notes": "Preserve all pricing figures and ranges exactly. Use wp:table for any comparison data. CTA for pricing brochure or contact.",
+        "css_classes": [],
+        "extra_blocks": ["wp:buttons"],
+        "notes": "Do not write any prices or dollar amounts. Explain what the pricing pages cover; keep any [[FTJ_BUTTON|...]] tokens exactly as given. CTA button to /contact.",
     },
     "contact": {
         "layout_hint": "contact-page",
-        "css_classes": ["ftj-cta-banner", "ftj-section-heading"],
+        "css_classes": [],
         "extra_blocks": ["wp:buttons", "wp:columns"],
-        "notes": "Include address (5340 N Bristol St, Tacoma, WA 98407), phone (253-752-6621). Add a prominent CTA button. Note any form as: <!-- FORM PLACEHOLDER: [form name] -->",
+        "notes": "Keep the address and phone number exactly as they appear in the source text; do not add or invent any. Add a prominent CTA button. Note any form as: <!-- FORM PLACEHOLDER: [form name] -->",
     },
     "community": {
         "layout_hint": "location-page",
-        "css_classes": ["ftj-img-text", "ftj-section-heading", "ftj-cards-grid"],
-        "extra_blocks": ["wp:columns", "wp:image"],
-        "notes": "Conversational tone about the Tacoma neighborhood. H2 per location/topic. Images where provided.",
+        "css_classes": [],
+        "extra_blocks": ["wp:columns", "wp:media-text", "wp:image"],
+        "notes": "Conversational tone about the Tacoma neighborhood. H2 per location or topic. Images where provided, using Columns or Media & Text.",
     },
     "list": {
         "layout_hint": "list-page",
-        "css_classes": ["ftj-section-heading", "ftj-heading-accent", "ftj-bg-tan"],
+        "css_classes": [],
         "extra_blocks": ["wp:list", "wp:columns", "wp:buttons"],
         "notes": "Intro paragraph. H2 per category or service. Items as wp:list. Closing CTA.",
     },
     "generic": {
         "layout_hint": "",
-        "css_classes": ["ftj-section-heading"],
+        "css_classes": [],
         "extra_blocks": ["wp:paragraph", "wp:heading", "wp:list"],
         "notes": "Use best judgment based on the source content structure.",
     },

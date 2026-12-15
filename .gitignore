@@ -19,3 +19,13 @@ output/
 
 # Local archive — old runs, backups, retired scripts (dig freely, never committed)
 archive/
+
+# Phoso sorted output (generated)
+phoso_output/
+phoso_output_test/
+
+# Portable Hugging Face model cache (large)
+hf_cache/
+
+# Test photos for the captioner bake-off (copied from the old site)
+bakeoff_images/

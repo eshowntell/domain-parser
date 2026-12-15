@@ -39,6 +39,8 @@ from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(__file__))
 import config
+import theme_vocab
+import theme_lint
 from utils import setup_logging
 from rewrite_utils import (
     active_llm, active_model_label,
@@ -91,34 +93,13 @@ BLOCK REFERENCE
 {core_block_reference()}
 {extended_block_reference()}
 
-FTJ THEME COLORS
-  has-green-dark-color         (#367c2b)
-  has-green-darker-color       (#2d5a3d)
-  has-teal-button-color        (#1a5c4e)
-  has-orange-button-color      (#D48103)
-  has-tan-light-background-color (#f9f5e9)
-  has-grey-light-background-color (#d8d5cc)
-
-FTJ CUSTOM CSS CLASSES
-  ftj-cta-banner      — teal background CTA section with centered text + button
-  ftj-bg-tan          — tan background section
-  ftj-section-heading — grey subheading style (24px, font-weight 400)
-  ftj-heading-accent  — green underline accent bar below a heading
-  ftj-img-text        — two-column image+text flex layout
-  ftj-img-text reverse — reversed (text left, image right)
-  ftj-bio             — person bio card (photo + text side by side)
-  ftj-bio-photo / ftj-bio-text / ftj-bio-name / ftj-bio-title / ftj-bio-body
-  ftj-cards-grid      — 4-column card grid
-  ftj-card            — individual card in grid
-  ftj-two-col-img     — full-width two-panel image with overlay text
-  ftj-video-grid      — 3-column video thumbnail grid
-  ftj-tab-nav         — tab navigation row
+{theme_vocab.prompt_block()}
 
 RULES
 - Do NOT include the page title as H1 — the theme renders that from the post title
 - Do NOT include navigation, header, or footer content
 - DO preserve all factual details exactly: addresses, phone numbers, room counts, pricing, staff names
-- DO use H2 for the FIRST section heading only; use H3 for all subsequent section headings
+- Headings: H2 for each main section, H3 for sub-points inside a section. Never use H1.
 - DO follow the LAYOUT HINT and NOTES provided in the user message
 - If the source text contains a token like [[FTJ_BUTTON|/pricing/x|Button text]] or [[FTJ_ROOBRIK|key]], copy it
   EXACTLY, once, on a line of its own, outside any paragraph or other block (a Column block is fine). Do not
@@ -126,7 +107,7 @@ RULES
   put it on its own line anywhere (it is wrapped into the sidebar for you); do not build a column for it.
 - To put a group of blocks (for example a set of buttons) in the right-hand sidebar instead of the body, wrap them in
   <!-- wp:ftj/sidebar-content --> ... <!-- /wp:ftj/sidebar-content --> ONLY when LAYOUT NOTES ask for it.
-- DO add appropriate ftj- CSS classes to blocks where they improve layout
+- Do NOT add custom CSS classes of your own; use only the theme colors, block styles and layout listed above
 - If image URLs are provided, include them using the IMAGE block format above
 - SLUG rules: 3-6 words, lowercase, hyphenated, descriptive of actual content.
   Use only the last meaningful path segment.
@@ -540,6 +521,11 @@ def main():
         page["new_slug"] = new_slug
         log.info(f"  → /{new_slug}  (parent_id={parent_id})  ({len(rewritten.split())} words)")
 
+        # Theme lint: flag anything the installed theme does not offer (retired classes, off-palette colors, an H1...)
+        lint_issues = theme_lint.lint(rewritten)
+        for sev, code, msg in lint_issues:
+            (log.warning if sev == "error" else log.info)(f"    theme-lint {sev}: {msg}")
+
         result = {
             "url":               url,
             "new_slug":          new_slug,
@@ -557,6 +543,7 @@ def main():
             "timestamp":         datetime.utcnow().isoformat() + "Z",
             "word_count_out":    len(rewritten.split()),
             "ai_slug":           suggested_slug,
+            "lint":              [f"{sev}:{code}" for sev, code, _ in lint_issues],
         }
 
         saved_path = save_result(result)

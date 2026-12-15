@@ -1,0 +1,174 @@
+# Phases and verification tracker
+
+Started 2026-12-15. This is the one place that tracks **which phases of the pipeline have been checked**.
+It follows the real pipeline (`python run.py` lists every step; `PIPELINE.md` explains each one) and adds the theme work done since.
+When a phase's checks are all ticked, mark it **verified** with the date and how. The final gate is the dress rehearsal at the end.
+
+**Status words**
+- **not run**: nothing has been run for this on the current plan
+- **ran**: the step has been run and its output exists, but nobody has checked the output against the new theme
+- **built**: code exists and has been tried on the one test page, not more
+- **verified**: every check below is ticked, with a date
+
+Status below is my reading of the files in `data/` and `output/` and of what we did in the December sessions. Correct anything that is wrong.
+
+---
+
+## Phase 0: Setup
+`config.py`, `.env` (sites, credentials, LLM provider). **Status: done, re-checked 2026-12-15.**
+- [x] `SITE_URL` = `http://alpha.local` (old content mirror), `NEW_SITE_URL` = `http://ftj2027.local`, user `erik`, application password in `.env`
+- [x] Theme "Franke Tobey Jones 2026" installed and active on beta; ACF (free), Max Mega Menu, Yoast, Font Awesome active
+- [ ] ACF Pro and the "Show in REST API" setting on the theme's Sidebar Options group: **waiting on the agency**
+- [ ] Beta logo (Customizer `logo` setting) and menus: **phase 4**
+
+## Phase 1: Audit
+Run steps: `crawl` `extract` `price-scan` `ai-errors` `ga4` `phone-scan` `similarity` `report`. Scripts `1_crawl.py` `2_extract.py` `2b_price_scan.py` `2e_ai_errors.py` `3_ga4_merge.py` `2d_phone_scan.py` `4_similarity.py` `5_report.py`.
+**Status: in process.** The code has run (outputs in `data/` and `output/ftj_site_audit.html`, 864 pages extracted from alpha), but the phase is not complete: Gate 1 below is still open. These outputs, including the dashboard HTML and the CSVs, are still in use and stay in `data/` and `output/`; move them to the project repo when the phase is complete.
+- [ ] The extract covers what the new pages need. Known gaps: link targets (`href`s), gallery photos, script embeds. See "Theme work" in phase 2c
+- [ ] Page counts in the dashboard match the live site's sitemap
+- [ ] Prices and phone numbers are found on the pages that have them (spot-check 5 pages)
+
+### Gate 1: keeper decisions (`review-audit`, manual)
+In the dashboard: Keep / Dismiss, new paths, page-needed rows, redirects. Export the CSVs. Also home of the **money plan** (Remap Helper money column, Text edits tab) built this month.
+**Status: in progress. The Friday exports are not in the project root yet.**
+- [ ] `ftj_keeper_list.csv`, `ftj_decisions.csv`, `ftj_remap_map.csv` (and `ftj_site_audit_image_urls.csv`) exported to the project root
+- [ ] Every kept page has a new path; page-needed rows done, including the eight pricing pages (`/pricing`, `/pricing/bristol-view-2027`, and so on)
+- [ ] Every not-kept page has a redirect target or an explicit "none"
+- [ ] Money plan: every kept page with `$` has a plan (edit / link to pricing / keep); `python 6e_money_worklist.py --compile-pairs` run
+- [ ] Run `price-keepers`, `phone-keepers`, `link-scan` (`7_link_scan.py`); no broken internal links
+- [ ] Phone numbers: decide the replacement rule (planned, not built)
+
+## Phase 2a: Decide
+Run steps: `group` `review-groups` (manual) `prep-blogs` `prep-pages`. Scripts `6c_group.py` `6c_prep_blogs.py` `6c_prep_pages.py` `6c_combine.py` `6c_stamp_targets.py`.
+**Status: group ran; `prep-pages` and `prep-blogs` not run for real.** The current `data/06c_decisions_pages.json` is a hand-made one-page test; a real `prep-pages` run overwrites it.
+- [ ] Clusters reviewed; merge decisions exported (`06c_decisions.json`)
+- [ ] `prep-pages` run on the keepers: page types, layout hints and slugs make sense; **its class hints and prompts still point at the old `ftj-*` classes and must be changed to the theme's classes** (a theme task, see 2c)
+- [ ] `prep-blogs` run: solo posts and merge groups listed
+- [ ] `6c_stamp_targets.py` run: new paths stamped on the decisions
+
+## Phase 2b: Media
+Run steps: `media-download` `manifest` `run-phoso` (manual) `reconcile` `reconcile-report` `review-media` (manual) `media-upload-dry` `media-upload`. Scripts `6b_media.py` `6b_media_page.py` `phoso_bridge.py` `media_gates.py` and the external Phoso app (`F:\phoso`).
+**Status: built, tested on one page's 7 and 45 images in simulation. Phoso itself has not been run. Nothing uploaded.**
+- [ ] Captioner chosen (the bake-off on the Tower: `HANDOFF_captioner_bakeoff.md`)
+- [ ] Phoso runs from `python main.py` in Python 3.11 with CUDA, `pyexiv2` installed, and the "caption every image" setting restored (missing today)
+- [ ] One page end to end: download, Phoso, reconcile, upload to beta's library with alt text, page rewritten to use the new image URLs
+- [ ] Alt-text gate and spelling gate behave on the report (kept, rejected, fixed all visible)
+- [ ] Gallery handled (the Lillian Pratt page has a 44-photo gallery the extract does not list)
+- [ ] The keeper-list route (`6b_media.py`) run for the rest of the keepers, once the exports exist
+
+## Phase 2c: Content
+Run steps: `combine` `rewrite-blogs` `rewrite-pages` `pdf` `enhance`. Scripts `6_rewrite_pages.py` `6_rewrite.py` `6c_combine.py` `6d_pdf_pages.py` `ai_enhance_pages.py` `upload_pages.py`.
+**Status: `rewrite-pages` built and verified by eye on one page (2026-12-15); everything else not run on the new theme.**
+The prompts and page types still describe a theme we did not get; see `THEME_MISMATCHES.md` for the full list (the `ftj-*` classes, the colors, the page types, the pricing and quiz instructions) and the decisions it needs.
+
+### Pages
+- [x] One page (Lillian Pratt Assisted Living) rewritten, uploaded as a draft, and looks right in preview: theme styling, one H1 (the theme's), sidebar, buttons
+- [ ] Layout vocabulary in the prompts, using the theme's real classes and block styles (`has-dark-green-color`, `is-style-arrowed`, Media & Text, Details). Work list in `THEME_MISMATCHES.md`
+- [ ] Each page type in `6c_prep_pages.py` adapted to the theme (living-option, pricing, team, faq, quiz, contact, community, list, generic)
+- [x] H1 and heading plan decided 2026-12-15: the theme's title stays the one H1; `enhance` adds an **H2** question and a short answer under it; sections are H2, sub-points H3. Applied in `ai_enhance_pages.py` and all four prompts; tried on the test page (one H2, no H1)
+- [x] Theme vocabulary (`theme_vocab.py`, `theme_vocab.json`) read from the theme and used by the prompts; retired `ftj-*` classes and the wrong colors removed from the prompts and `PAGE_TYPE_CONFIG`
+- [x] Theme lint (`theme_lint.py`): runs after each rewrite and warns at upload; flags retired classes, off-palette colors, unknown blocks, H1, leftover prices and tokens
+- [ ] Lint run across 3+ page types; fix whatever it finds
+- [ ] Link targets carried through the extract and rewrite (today only the text survives; the badge lost its link)
+- [ ] A rule for which buttons go in the sidebar (today the page's note decides)
+- [ ] Featured image / hero rule for migrated pages
+- [ ] 3+ more page types look right (see the rehearsal list)
+- [ ] `enhance` (`ai_enhance_pages.py`): it adds an H1 question and summary. The theme already prints the title as the H1, so check it against the double-H1 gate before it is used. (The test page was uploaded straight from `data/06_pages`, skipping `enhance` and `schema`.)
+
+### Money, embeds and sidebar (built this month, tested on the one page)
+- [x] Pricing replaced by pricing-page buttons: `money_edits.py`, `6e_money_worklist.py`
+- [x] Roobrik survey embeds from a table (`roobrik_capture.py`, `embeds.py`): 14 widgets on 23 pages; rendered on beta
+- [x] Sidebar bridge plugin and layout rules: `wp-plugins/ftj-sidebar-bridge`, `sidebar_layout.py`
+- [ ] Same rules checked on 3+ other pages (Roobrik on another page; a page with no sidebar buttons; a page with no Additional Resources)
+- [ ] Roobrik table covers all 23 pages (11 `bold-timeline` posts could not be scanned)
+- [ ] Button grid CSS moved from Customizer Additional CSS into the plugin
+
+### Homepage (new; manual, not a pipeline step)
+The rewrite skips the homepage (`skip-homepage`) because we expected the agency to deliver it. They delivered the theme only, so we build it ourselves. The theme's Home template (`templates/tmpl_home.php`) is a 14-line wrapper around the same interior partial as every other page, and the example homepage you saved is made of core blocks (Cover, Media & Text, Columns, Group).
+- [ ] Start from the saved example homepage (`examples-new-theme/`), rebuild its blocks with our real content, and set the page template to Home
+- [ ] Hero area: check whether the Home template needs the theme's ACF hero fields (Pro) or can run on blocks
+- [ ] Reusable pieces (feature rows, call-to-action bands) saved as patterns in our plugin so they can be reused
+
+### Bio cards (team pages)
+- [ ] A bio card pattern (photo, name, title, bio) built from core blocks with a little CSS, in our plugin; used for /about-us/our-team/management/ and the other team pages
+
+### Blogs
+- [ ] Post rewrite on the theme's post template (70% column with the sidebar)
+- [ ] Dates and grading (branch `blog-dates-and-grading` has this work)
+- [ ] Merges: `combine` produces one good post per group and the old URLs redirect
+- [ ] Blog images through phase 2b
+
+### PDF pages
+- [ ] `pdf` run: PDFs become pages that render in the theme
+- [ ] Image placeholder block, list and publish gate (designed, not built)
+
+## Phase 3: Pre-go-live
+Run steps: `schema-dry` `schema` `upload-dry` `upload` `redirects` `audit` `fallback` `redirection` `sitemaps` `meta-extract` `meta-prep` `meta-dry` `meta`.
+**Status: not run.**
+- [ ] Schema JSON-LD injected and valid on the sample pages
+- [ ] `upload` posts the schema-stamped pages (drafts); parents before children; no duplicates on re-run (a re-run with `--force` of the rewrite currently makes a duplicate draft)
+- [ ] Redirect map covers every old URL; `audit` shows no unexplained 404s; `redirection` CSV imports cleanly
+- [ ] Yoast metadata extracted from a WXR export and previewed (`meta-dry`)
+
+## Phase 4: Menus and site chrome (new; not in `run.py` yet)
+**Status: not started. Beta has no menus and no logo.** Needs the final keeper and redirect lists (Gate 1).
+Plan: build the four theme menus (Primary, Utility, Legal, Services) by script through the REST API from the final remap, so items point to the new paths; assign them to the theme's locations; set the logo in Customizer; configure Max Mega Menu for Primary.
+- [ ] Menu structure taken from the old site's navigation and staging's labels (Primary: Home, About Us, Join Our Team, Living Options, Lifestyle, Community, Give/Volunteer, Senior Center, Contact)
+- [ ] Utility menu holds the Availability and Schedule a Tour header buttons (to confirm how the theme styles them)
+- [ ] Every menu item resolves (`link-scan`); header, footer and mobile menu look right
+- [ ] Do not import staging's menus (they carry staging's page IDs)
+
+## Phase 5: Agency hand-off (new)
+**Status: waiting on the agency's reply (ACF Pro and REST setting).**
+- [ ] Reply received; decide: keep our `ftj-sidebar-bridge` or switch the sidebar rows to the theme's ACF fields (the agency has said it will keep the plugin; confirm)
+- [ ] Hand-off notes: the plugin, the green and tan sidebar widgets (their copy still has the old tan-box layout), Additional CSS, the theme's `is_favicon` warning, documented gates and settings in `config.py`
+
+## Helper scripts (not run.py phases)
+
+Scripts that are not steps in `python run.py` on their own, or that feed a phase from the side. Listed so none is forgotten.
+
+| Script | What it is | Belongs to |
+|---|---|---|
+| `2b_price_scan.py`, `2d_phone_scan.py`, `2e_ai_errors.py` | Worklists and evidence (prices, phone numbers, which pages AI assistants get wrong) | phase 1, feed Gate 1 |
+| `6c_stamp_targets.py` | Turns the dashboard's remap export into new-path lookups | 2a |
+| `6e_money_worklist.py`, `money_edits.py` | Money plan and text-edit pairs; the buttons | Gate 1, then 2c |
+| `roobrik_capture.py`, `embeds.py` | Survey scripts table and swap | 2c |
+| `sidebar_layout.py`, `wp-plugins/ftj-sidebar-bridge` | Sidebar block and the layout rules | 2c |
+| `theme_setup_sidebar.py` | Builds the green and tan sidebar boxes on a site | phase 4 / 5 (site setup) |
+| `6b_media_page.py`, `media_gates.py`, `media_caption_compare.py`, `media_captioner_bakeoff.py` | One-page media, the alt-text and spelling gates, the caption tests | 2b |
+| `inject_schema.py`, `update_slugs.py`, `prep_meta.py`, `apply_meta.py`, `extract_yoast_from_wxr.py` | Schema, slugs, Yoast metadata | phase 3 |
+| `upload_pages.py` | Posts the page JSONs to WordPress | 2c and 3 |
+
+## Go-live
+Point config at production, deploy, redirects, sitemaps, apply Yoast meta, Search Console. See `RUNBOOK.md` (partly stale).
+
+---
+
+## Dress rehearsal (the gate before the big run)
+
+When every phase above is verified, run the **whole pipeline** from the extract to the upload, as drafts on the beta site, on a **couple of each type**, and check each result by eye and with the link scan:
+
+- a plain information page
+- a page with prices (money buttons)
+- a page with a Roobrik survey and sidebar boxes
+- a page with a gallery
+- a PDF-sourced page, with an image placeholder
+- a page with a table
+- a page with an embedded video
+- a pricing landing page that other pages link to
+- a blog post with images
+- a blog post with a date and category
+- a pair of posts that merge (and the redirect from the old URL)
+- a page with a long list of links
+- a kept page moved to a new path (and its redirect)
+- a page with a phone number (the replacement)
+
+Pass means: no stray H1, no `$` left where buttons replace prices, no `alpha.local` URLs in page content, alt text on every image, every internal link resolves, the menus show the page, the redirect works, the sidebar looks right. A failure goes back to its phase, which is re-verified before the rehearsal repeats. Do not start the big run until the rehearsal passes.
+
+## Verification log
+
+| Date | Phase | What was checked | By |
+|---|---|---|---|
+| 2026-12-15 | 2c Pages | One page in preview against staging (layout, buttons, sidebar, no pricing) | user, from screenshots |
+| 2026-12-15 | 2c Embeds | Roobrik survey rendered on beta | Claude, browser pane |
+| | | | |

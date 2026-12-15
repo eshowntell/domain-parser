@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: FTJ Sidebar Bridge
- * Description: A "Sidebar content" block. Whatever you put inside it is NOT shown where the block sits in the page; it is printed in the theme's right-hand Page Sidebar instead (above the global sidebar boxes). A stand-in for the theme's ACF Pro "Custom Sidebar" repeater: remove this plugin once that is available.
+ * Description: Adds a "Sidebar content" block. Whatever is placed inside it is not shown where the block sits in the page; it is printed in the theme's right-hand Page Sidebar instead, at the top (above the global sidebar boxes), the bottom (below them) or very last. Used by the FTJ site migration for the Roobrik survey, page buttons, Additional Resources and the award badge.
  * Version:     1.0.0
  * Author:      FTJ site migration
  */

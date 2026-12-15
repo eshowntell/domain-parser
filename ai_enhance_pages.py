@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-ai_enhance_pages.py  —  Add AI-friendly H1 question + answer summary to page JSONs.
+ai_enhance_pages.py  —  Add an AI-friendly question heading (H2) + direct answer to page JSONs.
 
-Reads every JSON from a source folder (06_pages/), sends the content to Claude
-with a prompt to prepend a natural-language H1 question and a 2-3 sentence direct
-answer, then saves the enhanced JSON to a new folder (06_pages_ai/) with the same
-filename for easy drop-and-replace.
+The theme prints the page title as the page's ONE H1, so the question is an H2 (decided 2026-12-15; config
+AI_QUESTION_HEADING_LEVEL). The answer is a short paragraph directly under it, near the top of the page.
+
+Reads every JSON from a source folder (06_pages/), sends the page text (sidebar blocks, scripts and tags
+stripped) to the LLM with a prompt to prepend a natural-language question heading and a 2-3 sentence direct
+answer, then saves the enhanced JSON to a new folder (06_pages_ai/) with the same filename.
 
 Pages that don't benefit (thank-you, payment, form-only, RSVP) are copied as-is
 with a note, so the output folder is always complete.
@@ -47,9 +49,8 @@ SRC_DIR  = getattr(config, "PAGES_DIR",
 OUT_DIR  = getattr(config, "PAGES_AI_DIR",
                    os.path.join(os.path.dirname(__file__), "data", "06_pages_ai"))
 
-ANTHROPIC_API_KEY = getattr(config, "ANTHROPIC_API_KEY", os.environ.get("ANTHROPIC_API_KEY", ""))
-MODEL             = "claude-sonnet-4-20250514"
 MAX_TOKENS        = 1500
+HEADING_LEVEL     = int(getattr(config, "AI_QUESTION_HEADING_LEVEL", 2))   # 2 = H2 (the theme owns the H1)
 
 # Slugs/hints that indicate form/utility pages — skip AI enhancement
 SKIP_HINTS = {"contact-page", "form-page", "payment-page", "thank-you-page"}
@@ -78,8 +79,10 @@ def should_skip(page: dict) -> tuple[bool, str]:
 
 
 def strip_wp_blocks(content: str) -> str:
-    """Strip WordPress block comments for cleaner AI input."""
+    """Page text for the AI: sidebar blocks, scripts and styles removed first, then tags and block comments."""
     import re
+    content = re.sub(r"<!--\s*wp:ftj/sidebar-content\b.*?<!--\s*/wp:ftj/sidebar-content\s*-->", " ", content, flags=re.S)
+    content = re.sub(r"<(script|style)\b.*?</\1>", " ", content, flags=re.S | re.I)
     content = re.sub(r"<!-- /?wp:[^>]+ -->", "", content)
     content = re.sub(r"<[^>]+>", " ", content)
     content = re.sub(r"\s+", " ", content).strip()
@@ -92,49 +95,56 @@ def build_prompt(page: dict) -> str:
     ptype    = page.get("page_type", "")
     hint     = page.get("layout_hint", "")
     content  = strip_wp_blocks(page.get("rewritten_content", ""))
+    tag      = f"h{HEADING_LEVEL}"
+    attr     = "" if HEADING_LEVEL == 2 else f' {{"level":{HEADING_LEVEL}}}'
 
     return f"""You are helping optimize a WordPress page for AI answer engines (ChatGPT, Perplexity, Google AI Overviews).
 
 PAGE DETAILS
-  Title: {title}
+  Title (already shown as the page's H1; do not repeat it): {title}
   Slug: {slug}
   Page type: {ptype}
-  Layout hint: {hint}
 
-CURRENT CONTENT (stripped):
+PAGE TEXT (stripped):
 {content}
 
 TASK
-Add an AI-friendly introduction to this page. Return ONLY the two WordPress blocks below — nothing else, no explanation:
+Write a question heading and a direct answer for the top of this page. Return ONLY the two WordPress blocks below, nothing else:
 
-1. A <!-- wp:heading {{"level":1}} --> block with a natural-language question or clear statement as the H1. 
-   - Should reflect what a user would actually search to find this page
-   - For living option pages use "What is [option] at Franke Tobey Jones?"
-   - For location pages use "What is [place] near Franke Tobey Jones?"
+1. A heading block with a natural-language question.
+   - Base it on the page title and what a person would actually search to find this page
+   - Vary the wording across pages; do not reuse one template ("What is ... at Franke Tobey Jones?") for everything
    - For FAQ pages use the most common question answered on the page
    - Keep it under 12 words
 
-2. A <!-- wp:paragraph {{"className":"ai-summary"}} --> block with a 2-3 sentence direct answer.
-   - Answer the H1 question directly and completely
-   - Include the most important facts from the page content
-   - Written for both humans and AI engines to extract as a snippet
-   - Do NOT start with "Franke Tobey Jones" — vary the opening
+2. A paragraph block (class "ai-summary") with a 2-3 sentence direct answer.
+   - Answer the question directly and completely, using only facts that are in the page text
+   - Put the answer in NEW words; do not copy sentences from the page's own introduction
+   - Do NOT include prices, dollar amounts or phone numbers
+   - Do NOT start with "Franke Tobey Jones"; vary the opening
    - Keep it under 60 words
 
 FORMAT your response as exactly these two blocks and nothing else:
-<!-- wp:heading {{"level":1}} -->
-<h1 class="wp-block-heading">YOUR H1 HERE</h1>
+<!-- wp:heading{attr} -->
+<{tag} class="wp-block-heading">YOUR QUESTION HERE</{tag}>
 <!-- /wp:heading -->
 
 <!-- wp:paragraph {{"className":"ai-summary"}} -->
-<p class="ai-summary">YOUR SUMMARY HERE</p>
+<p class="ai-summary">YOUR ANSWER HERE</p>
 <!-- /wp:paragraph -->"""
 
 
+def fix_heading_level(blocks: str) -> str:
+    """Safety net: whatever the model returns, force the question heading to the configured level."""
+    import re
+    tag = f"h{HEADING_LEVEL}"
+    blocks = re.sub(r"<(/?)h[1-6]\b", lambda m: f"<{m.group(1)}{tag}", blocks)
+    blocks = re.sub(r'<!-- wp:heading\s*\{[^}]*"level"\s*:\s*\d[^}]*\}\s*-->',
+                    "<!-- wp:heading -->" if HEADING_LEVEL == 2 else f'<!-- wp:heading {{"level":{HEADING_LEVEL}}} -->', blocks)
+    return blocks
+
+
 def call_claude(prompt: str) -> str | None:
-    if not ANTHROPIC_API_KEY:
-        log.error("  ANTHROPIC_API_KEY not set in config.py or environment")
-        sys.exit(1)
     text, _ = llm_complete(
         "", prompt, task="enhance",
         max_tokens=MAX_TOKENS, extract_slug=False,
@@ -241,6 +251,8 @@ def main():
             failed += 1
             continue
 
+        ai_intro = fix_heading_level(ai_intro)
+
         # Prepend intro to content
         page["rewritten_content"] = prepend_to_content(
             page.get("rewritten_content", ""), ai_intro
@@ -251,7 +263,7 @@ def main():
         n_h1 = count_h1(page["rewritten_content"])
         page["h1_count_in_content"] = n_h1
         if n_h1 > 1:
-            log.warning(f"    ⚠ {n_h1} H1 headings in this page's content (enhance adds one; the rewrite should add none)")
+            log.warning(f"    ⚠ {n_h1} H1 headings in this page's content (neither the rewrite nor enhance should add any)")
             h1_multi.append(slug)
         if n_h1 >= 1 and getattr(config, "THEME_RENDERS_TITLE_H1", True):
             h1_theme_double.append(slug)

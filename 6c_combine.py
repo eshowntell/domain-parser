@@ -95,7 +95,7 @@ Use these blocks:
 
 RULES
 - Do NOT include the article title as an H1 — the theme renders that from the post title.
-- Use H2 for the FIRST section heading only. Use H3 for all subsequent section headings.
+- Headings: H2 for each main section, H3 for sub-points inside a section. Never use H1.
 - Do NOT include navigation, header, or footer content.
 - DO preserve all factual details exactly: addresses, phone numbers, names, dates, amenities.
 - If the article TYPE is "narrative", keep the human voice and the best stories/quotes intact.

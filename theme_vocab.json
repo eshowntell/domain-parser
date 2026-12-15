@@ -1,0 +1,67 @@
+{
+  "theme": "ftj-2026",
+  "palette": [
+    {
+      "slug": "dark_green",
+      "name": "Dark Green",
+      "color": "#347d25"
+    },
+    {
+      "slug": "light_green",
+      "name": "Light Green",
+      "color": "#4cbb40"
+    },
+    {
+      "slug": "lime",
+      "name": "Lime Green",
+      "color": "#c3d200"
+    },
+    {
+      "slug": "dark_tan",
+      "name": "Dark Tan",
+      "color": "#b4ab7d"
+    },
+    {
+      "slug": "light_tan",
+      "name": "Light Tan",
+      "color": "#f9f7ea"
+    },
+    {
+      "slug": "paragraph",
+      "name": "Paragraph",
+      "color": "#333333"
+    },
+    {
+      "slug": "title",
+      "name": "Title",
+      "color": "#222222"
+    }
+  ],
+  "layout": {
+    "contentSize": "1200px",
+    "wideSize": "1200px"
+  },
+  "block_styles": {
+    "core/button": [
+      "arrowed",
+      "only-arrowed"
+    ]
+  },
+  "templates": {
+    "Full": "templates/tmpl_full.php",
+    "Home": "templates/tmpl_home.php"
+  },
+  "acf_blocks_need_pro": [
+    "blog-roll",
+    "callouts",
+    "career",
+    "events",
+    "highlight",
+    "pods",
+    "publications",
+    "reusables",
+    "service",
+    "testimonial"
+  ],
+  "group_padding_note": "Every core/group gets 120px top and bottom padding from theme.json."
+}

@@ -83,8 +83,8 @@ RULES
 - Do NOT include the post title as H1 — the theme renders that from the post title
 - Do NOT include navigation, header, or footer content
 - DO preserve all factual details exactly: addresses, phone numbers, names, dates
-- Structure: opening paragraph (hook) → H2 for the first main section → H3 for all \
-subsequent sections → closing paragraph. Conversational tone. No CTA button needed.
+- Structure: opening paragraph (hook) → H2 for each main section, H3 for sub-points \
+inside a section → closing paragraph. Never use H1. Conversational tone. No CTA button needed.
 - If image_urls are provided in the user message, include them as wp:image blocks \
 using the mapped new URLs. Place images where they naturally fit in the content flow.
 - If a per-post note is provided, follow it precisely

@@ -13,7 +13,7 @@ Safe to re-run: it skips if a "Reach out" widget is already in the sidebar. The 
 (Search / Recent Posts / Comments) are moved to "Inactive widgets", not deleted.
 
 Links: staging's two buttons have NO link target. CONTACT_HREF below is a best guess (the site's Contact menu
-item); the Subscribe button is left without a link until you know where it should go (set SUBSCRIBE_HREF).
+item); SUBSCRIBE_HREF is the old site's newsletter sign-up page.
 """
 
 import argparse
@@ -27,7 +27,7 @@ import config
 SIDEBAR = "page-sidebar"
 IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "theme-assets", "leafy-vine-pattern.png")
 CONTACT_HREF = "/contact/request-info/"
-SUBSCRIBE_HREF = ""          # unknown: staging has none. Fill in when decided.
+SUBSCRIBE_HREF = "/contact/sign-up-for-updates/"   # staging has no link; this is the old site's newsletter sign-up page
 
 GREEN = "linear-gradient(135deg,rgb(52,125,37) 0%,rgb(118,163,35) 100%)"
 OVERLAY = "linear-gradient(180deg,rgba(52,125,37,0.98) 0%,rgba(119,164,35,0.88) 100%)"
@@ -60,26 +60,32 @@ def green_box(img_url: str, img_id: int) -> str:
 
 
 def tan_box() -> str:
+    """Tan newsletter box. The envelope icon sits in front of the Subscribe button (one row, centered), and the
+    old empty space above the heading is gone (the agency's original stacked icon > 40px padding > heading)."""
     return f'''<!-- wp:group {{"backgroundColor":"light-tan","style":{{"border":{{"radius":"20px"}},"spacing":{{"padding":{{"top":"30px","right":"30px","bottom":"30px","left":"30px"}},"margin":{{"top":"30px","bottom":"30px"}}}}}},"layout":{{"type":"default"}}}} -->
-<div class="wp-block-group has-light-tan-background-color has-background" style="border-radius:20px;margin-top:30px;margin-bottom:30px;padding:30px;width:100%;max-width:100%"><!-- wp:separator {{"className":"is-style-wide","style":{{"spacing":{{"margin":{{"top":"10px","bottom":"40px"}}}}}}}} -->
-<hr class="wp-block-separator has-alpha-channel-opacity is-style-wide" style="margin-top:10px;margin-bottom:40px"/>
+<div class="wp-block-group has-light-tan-background-color has-background" style="border-radius:20px;margin-top:30px;margin-bottom:30px;padding:30px;width:100%;max-width:100%"><!-- wp:separator {{"className":"is-style-wide","style":{{"spacing":{{"margin":{{"top":"10px","bottom":"20px"}}}}}}}} -->
+<hr class="wp-block-separator has-alpha-channel-opacity is-style-wide" style="margin-top:10px;margin-bottom:20px"/>
 <!-- /wp:separator -->
 
-<!-- wp:html -->
-<p><i class="fa-solid fa-envelope" style="font-size: 30px; color: #347d25"></i></p>
-<!-- /wp:html -->
-
-<!-- wp:heading {{"level":4,"style":{{"spacing":{{"padding":{{"top":"40px"}}}}}}}} -->
-<h4 class="wp-block-heading" style="padding-top:40px">Sign up for updates and our monthly e-newsletter</h4>
+<!-- wp:heading {{"level":4}} -->
+<h4 class="wp-block-heading">Sign up for updates and our monthly e-newsletter</h4>
 <!-- /wp:heading -->
 
+<!-- wp:group {{"style":{{"spacing":{{"padding":{{"top":"0","right":"0","bottom":"0","left":"0"}},"blockGap":"16px"}}}},"layout":{{"type":"flex","flexWrap":"nowrap","verticalAlignment":"center"}}}} -->
+<div class="wp-block-group" style="padding:0"><!-- wp:html -->
+<i class="fa-solid fa-envelope" style="font-size: 30px; color: #347d25"></i>
+<!-- /wp:html -->
+
 {button("Subscribe", SUBSCRIBE_HREF)}</div>
+<!-- /wp:group --></div>
 <!-- /wp:group -->'''
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--refresh-tan", action="store_true",
+                    help="rewrite the tan newsletter box already in the sidebar with the current tan_box() layout")
     args = ap.parse_args()
 
     base = config.NEW_SITE_URL.rstrip("/")
@@ -90,6 +96,15 @@ def main() -> int:
     ws.raise_for_status()
     ws = ws.json()
     in_bar = [w for w in ws if w["sidebar"] == SIDEBAR]
+    if args.refresh_tan:
+        tan = [w for w in in_bar if "e-newsletter" in str(w.get("instance", {})) or "e-newsletter" in (w.get("rendered") or "")]
+        if not tan:
+            print("No tan newsletter widget found in the Page Sidebar.")
+            return 1
+        r = requests.put(f"{api}/widgets/{tan[0]['id']}", auth=auth, timeout=30,
+                         json={"instance": {"raw": {"content": tan_box()}}})
+        print("tan box refreshed:", tan[0]["id"], r.status_code)
+        return 0 if r.ok else 1
     if any("Reach out" in (w.get("rendered") or "") or "Reach out" in str(w.get("instance", {})) for w in in_bar):
         print("A 'Reach out' widget is already in the Page Sidebar - nothing to do.")
         return 0
