@@ -72,7 +72,12 @@ The prompts and page types still describe a theme we did not get; see `THEME_MIS
 - [ ] Link targets carried through the extract and rewrite (today only the text survives; the badge lost its link)
 - [ ] A rule for which buttons go in the sidebar (today the page's note decides)
 - [ ] Featured image / hero rule for migrated pages
-- [ ] 3+ more page types look right (see the rehearsal list)
+- [ ] 3+ more page types look right (see the rehearsal list). **First 5 tried 2026-12-15** (memory care, FAQ, management team, downsize quiz, Proctor District): all rewrote, uploaded as drafts (IDs 32 to 36), no lint errors, no H1; 4 viewed in the browser. Open items from that run are the next five lines
+- [ ] **Retired facts rule (new).** The Memory Care $5,000 community fee has been dropped, so every mention must go, not just be reworded. 25 extracted pages mention "community fee"; the 4 about memory care are `/living-options/memory-care`, `/living-options/memory-care/ftj-care-center`, the blog post comparing assisted living, memory care and skilled nursing, and `/an-extraordinary-14000-savings-opportunity-for-memory-care` (a promotion, probably outdated as a whole). Assisted-living and independent-living fees are not dropped; those go through the pricing-button process. Idea for the rule: a list in `config.py` of retired facts (what to match, which service line it applies to, what to do: remove the sentence or the page) that is (a) told to the rewrite, (b) checked by `theme_lint.py`, and (c) used to flag the pages to review. Needs a decision on how to find other facts that are no longer true
+- [ ] **Price safety net.** With no money-plan entry for a page, a price survives the rewrite (Memory Care kept "$5,000"). The prompt's "do not write prices" is not enough on its own. Decide: make the lint's dollar-amount warning an error that holds the page back from upload, and/or refuse to rewrite a page with `$` that has no plan. (The lint also cannot tell a historical amount, like "$2.65 in his pocket" on the Proctor District page, from a price)
+- [ ] **Upload does not create missing parent pages.** `upload_pages.py` finds parents that exist but does not create them, so the FAQ, Management and Proctor District drafts landed at the top level (`/faq/`, not `/living-options/pricing-resources/faq/`). Either create stub parents from `target_path` (the rewrite's `--post` path already does) or require the page-needed rows to exist first
+- [ ] **Team page starts at an H3** (a short intro, then the names). Add an H2 (for example "Our leadership team") or build the bio-card pattern
+- [ ] **Images on these pages** still point at `alpha.local`; they wait for the media step
 - [ ] `enhance` (`ai_enhance_pages.py`): it adds an H1 question and summary. The theme already prints the title as the H1, so check it against the double-H1 gate before it is used. (The test page was uploaded straight from `data/06_pages`, skipping `enhance` and `schema`.)
 
 ### Money, embeds and sidebar (built this month, tested on the one page)
@@ -171,4 +176,5 @@ Pass means: no stray H1, no `$` left where buttons replace prices, no `alpha.loc
 |---|---|---|---|
 | 2026-12-15 | 2c Pages | One page in preview against staging (layout, buttons, sidebar, no pricing) | user, from screenshots |
 | 2026-12-15 | 2c Embeds | Roobrik survey rendered on beta | Claude, browser pane |
+| 2026-12-15 | 2c Pages | 5 more pages (memory care, FAQ, team, quiz, community): lint clean of errors, no H1; memory care, FAQ, team and quiz seen in the browser (accordions, sidebar, full-width survey ok; images not loadable in the pane; a $5,000 fee left on memory care) | Claude, browser pane |
 | | | | |

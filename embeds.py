@@ -94,6 +94,8 @@ def _wrap_in_sidebar(markup: str) -> str:
         return markup
     out, pos = [], 0
     for m in _TOKEN.finditer(markup):
+        if m.group(1).startswith("fullwidth_"):      # full-width surveys (the quiz pages) stay in the page body
+            continue
         before = markup[:m.start()]
         inside = len(_SB_OPEN_RE.findall(before)) > before.count(_SB_CLOSE)
         out.append(markup[pos:m.start()])

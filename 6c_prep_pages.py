@@ -130,6 +130,9 @@ URL_TYPE_PATTERNS = [
     (r"is-it-time-to-downsize",        "quiz"),
     (r"is-it-the-right-time",          "quiz"),
     (r"retirement-living.*quiz",       "quiz"),
+    # faq and pricing pages inside /living-options/ must match before the living-option catch-all
+    (r"faq|frequently-asked",          "faq"),
+    (r"pricing|brochures|budget",      "pricing"),
     (r"living-options/memory-care",    "living-option"),
     (r"living-options/assisted",       "living-option"),
     (r"living-options/independent",    "living-option"),
@@ -137,8 +140,6 @@ URL_TYPE_PATTERNS = [
     (r"living-options",                "living-option"),
     (r"our-team|management|board|ambassadors|team-member", "team"),
     (r"join-our-team",                 "team"),
-    (r"faq|frequently-asked",          "faq"),
-    (r"pricing|brochures|budget",      "pricing"),
     (r"contact|request-info|tour",     "contact"),
     (r"the-neighborhood|parks|ruston|tacoma|downtown|community", "community"),
     (r"give-volunteer|philanthropy|donate|ways-to-give", "list"),

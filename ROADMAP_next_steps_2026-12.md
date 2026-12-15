@@ -69,6 +69,9 @@ Page and blog rewrites at scale (short runs with review in between, as before: n
 captioner, upload as drafts, link scan, redirects, schema and meta. Then the agency review.
 
 ## Open questions
+- **Retired facts:** the Memory Care $5,000 community fee is gone. What rule finds and removes statements that are no longer true (this one, and others we do not know about yet)? See `PHASES.md`, phase 2c.
+- **Price safety net:** should a page that still contains a dollar amount be held back from upload, and should the rewrite refuse a page with `$` that has no money plan?
+- **Missing parent pages at upload:** create stubs from `target_path`, or require the page-needed rows first?
 - Where should the Subscribe and Contact Us sidebar buttons really point? (set to `/contact/sign-up-for-updates/` and `/contact/request-info/`; check on the live site)
 - Should the Roobrik survey stay on every page that has it (23 pages), or only on selected ones?
 - Local model (Ollama) versus DeepSeek for the alt-text and rewrite steps?

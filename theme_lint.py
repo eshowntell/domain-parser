@@ -49,7 +49,7 @@ def _class_ok(cls: str, palette: set, styles: set):
         if cls in tv.OUR_CLASSES:
             return True, "", ""
         return False, "retired-class", f"retired class '{cls}' (not in the theme)"
-    if cls.startswith(("wp-", "is-layout-", "is-vertically-aligned-", "is-content-justification-", "group-width-", "align", "has-text-align-", "size-")):
+    if cls.startswith(("wp-", "is-layout-", "is-vertically-aligned-", "is-content-justification-", "group-width-", "align", "has-text-align-", "size-", "has-media-on-the-")):
         return True, "", ""
     if cls.startswith("is-style-"):
         return (cls[9:] in styles, "unknown-style", f"block style '{cls}' is not registered by the theme")
