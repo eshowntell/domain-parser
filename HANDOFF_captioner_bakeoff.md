@@ -190,3 +190,10 @@ The Tower's IPv6 route resets connections to huggingface.co and pytorch.org (IPv
 (a wrapper that patches socket.getaddrinfo to AF_INET). Venvs: `C:\venvs\florence` (py3.11, torch 2.6.0+cu124, transformers 4.46.0) for Florence;
 `C:\Users\ErikS\domain_crawler\.venv` (py3.13, transformers 5.4.0) runs Qwen and the new scripts.
 Known gaps: images shared by several pages keep only the first page's context; the Phoso GUI itself was not used or run on the Tower.
+
+### Full-size originals (2026-12-16)
+`6b_media_originals.py` swaps WordPress resized copies (`name-600x400.jpg`) for the full-size original on the live site when one exists
+(37 of 39 swapped; the replaced variants are in `media_variants_backup/`). The file keeps its variant path, so og_url, alt text and context are unchanged.
+Library is now 991 files / ~121 MB (largest 6.7 MB). Most other images were authored at ~600 px on the old site (median 600 px long side, 57 of 991 are >= 1000 px).
+Alt text was written from the variant; a few originals may be uncropped versions of the same photo.
+Check on the Lappy whether the new theme shows any image wider than its source (hero/full-width) and looks soft.
