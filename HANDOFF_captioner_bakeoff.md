@@ -147,3 +147,46 @@ Paste the traceback into the next Claude session and it can be fixed quickly.
 
 Then the rest of the media chain: run Phoso on the images, `python phoso_bridge.py --reconcile --phoso-dir phoso_output_test`,
 upload as a dry run, then a real upload to `ftj2027.local`, then re-run the page rewrite so the image URLs swap.
+
+---
+
+## 8. RESULT (2026-12-16, run on the Tower, RTX 4070 12 GB)  -- bake-off done, model chosen
+
+All four models ran on the 4070, 45/45 photos each (output/06_media_bakeoff.csv, output/bakeoff/*.json).
+Direct (one-step) vs describe-then-fuse (the VLM only describes the photo; the LLM fuses it with the page text):
+
+| Variant | s/image | Peak VRAM | Verdict |
+|---|---|---|---|
+| florence-base + fuse | 0.5 | 0.6 GB | baseline; mislabels rooms |
+| florence-large + fuse | 0.8 | 1.8 GB | same room-type blind spots, names the place on most photos |
+| qwen2-vl-2b direct | 1.1 | 4.4 GB | rejected: reads page text instead of the photo (junk alts) |
+| qwen2.5-vl-3b direct | 1.2 | 7.6 GB | good, but little page context |
+| qwen2-vl-2b + fuse | 3.5 | 4.3 GB | close second; fits the Lappy's 8 GB |
+| **qwen2.5-vl-3b + fuse** | 4.2 | 7.4 GB | **chosen**: most accurate and specific |
+
+Decisions: alt text length is NOT capped at 125 (that was a screen-reader rule of thumb); target ~100-140 chars, hard guard 140.
+Per-page name cap: at most 25% of a page's photos (min 1) may name the page subject; exteriors/signage first, never badges/close-ups.
+
+### New pieces (branch `media-qwen-alt-db`)
+- `media_alt_qwen.py`: Qwen2.5-VL describes, LLM fuses, writes `data/06_media_alt_db.json` {og_url: {alt, description, label, name_allowed, page}}.
+  Resumable (`<db>.descriptions.json` checkpoint, every 25 images). `--reuse-descriptions` re-fuses with no GPU. Needs CUDA, ~7.4 GB.
+- `6b_media_all.py`: discovers images (content + gallery) for every page in 02_content.json from the LIVE site, downloads to `media_downloads/` (on the drive).
+  `--discover`, `--download`. Handles HTTP 429 with backoff. Skips theme/plugin assets.
+- `phoso_bridge.py --reconcile --direct`: no Phoso. Dedupes by pixel hash, culls images < MEDIA_MIN_PX, maps duplicate URLs to one upload,
+  stores paths relative to the project drive. `MEDIA_ALT_MODE = "qwen_db"` reads the alt database; no AI runs.
+- File names: filler/dangling words dropped in `seo_slug`.
+
+### Full media database (built 2026-12-16)
+864 pages/posts scanned -> 1,006 unique images (282 gallery) -> 1,003 downloaded (99 MB, 3 non-media skipped) -> 1,003 alt records
+-> rename map: 991 unique images, 10 duplicate URLs collapsed, 2 tiny logos culled. Files: data/06_media_alt_db.json, data/06_media_rename_map.json,
+data/06_media_discovery.json, media_downloads/.  Build time on the 4070: ~4 min model load + ~3.2 s/image (67 min for 958 images).
+
+### Running on the Lappy without a GPU
+`python phoso_bridge.py --reconcile --direct` then `--upload` need only the database + downloads (Pillow, imagehash, requests), no torch.
+Upload and the rewrite's URL swap have NOT been run against ftj2027.local yet.
+
+### Tower network quirk
+The Tower's IPv6 route resets connections to huggingface.co and pytorch.org (IPv4 works). Python/curl try IPv6 first. Workaround: force IPv4
+(a wrapper that patches socket.getaddrinfo to AF_INET). Venvs: `C:\venvs\florence` (py3.11, torch 2.6.0+cu124, transformers 4.46.0) for Florence;
+`C:\Users\ErikS\domain_crawler\.venv` (py3.13, transformers 5.4.0) runs Qwen and the new scripts.
+Known gaps: images shared by several pages keep only the first page's context; the Phoso GUI itself was not used or run on the Tower.

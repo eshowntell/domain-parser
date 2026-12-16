@@ -101,19 +101,38 @@ def main():
         with open(a.db, encoding="utf-8") as f:
             prev = json.load(f)
     peak = 0
+    ckpt_path = a.db + ".descriptions.json"          # {og_url: description}; resume point for long runs
+    ckpt = {}
+    if os.path.exists(ckpt_path):
+        with open(ckpt_path, encoding="utf-8") as f:
+            ckpt = json.load(f)
+    for k, v in prev.items():                         # descriptions already stored in the database count too
+        if v.get("description") and k not in ckpt:
+            ckpt[k] = v["description"]
+    missing = [p for p in files if og_url(p) not in ckpt]
     if a.reuse_descriptions:
-        descs = [prev[og_url(p)]["description"] for p in files]
-    else:
+        missing = []
+    log.info(f"{len(files)} images: {len(files) - len(missing)} already described, {len(missing)} to describe")
+    if missing:
         t0 = time.time()
         torch, proc, model = load_qwen()
         log.info(f"Loaded {MODEL_ID} in {time.time() - t0:.0f}s on {torch.cuda.get_device_name(0)}")
-        descs = []
-        for p in files:
-            descs.append(describe(torch, proc, model, p))
-            log.info(f"  described {p.name[:46]}")
+        for n, p in enumerate(missing, 1):
+            try:
+                ckpt[og_url(p)] = describe(torch, proc, model, p)
+            except Exception as e:                    # one bad file must not stop the batch
+                log.warning(f"  describe failed {p.name}: {e}")
+                ckpt[og_url(p)] = ""
+            if n % 25 == 0 or n == len(missing):
+                with open(ckpt_path, "w", encoding="utf-8") as f:
+                    json.dump(ckpt, f, ensure_ascii=False)
+                log.info(f"  described {n}/{len(missing)}  ({(time.time() - t0) / n:.1f}s/image incl. load)")
         peak = torch.cuda.max_memory_allocated() / 1024 ** 2
         del model
         torch.cuda.empty_cache()
+    files = [p for p in files if ckpt.get(og_url(p))]    # drop images that could not be described
+    page_of = [(ctx.get(og_url(p), {}).get("page") or ctx.get(og_url(p), {}).get("title") or "") for p in files]
+    descs = [ckpt[og_url(p)] for p in files]
 
     allowed = [False] * len(files)
     for pg in dict.fromkeys(page_of):
