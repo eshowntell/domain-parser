@@ -46,7 +46,14 @@ MODELS = {
     "florence-large": {"kind": "florence", "id": "microsoft/Florence-2-large"},
     "qwen2-vl-2b":    {"kind": "qwen2",    "id": "Qwen/Qwen2-VL-2B-Instruct"},
     "qwen2.5-vl-3b":  {"kind": "qwen25",   "id": "Qwen/Qwen2.5-VL-3B-Instruct"},
+    # describe-then-fuse: the VLM only describes the photo (no page text); the LLM then writes the alt text
+    "qwen2-vl-2b+fuse":   {"kind": "qwen2",  "id": "Qwen/Qwen2-VL-2B-Instruct",   "fuse": True},
+    "qwen2.5-vl-3b+fuse": {"kind": "qwen25", "id": "Qwen/Qwen2.5-VL-3B-Instruct", "fuse": True},
 }
+
+DESCRIBE_PROMPT = """Describe this photo in 2 or 3 factual sentences (at most 60 words).
+Say what kind of room or space it is, then the main furniture, objects, colors and any readable text.
+Describe only what is clearly visible. Do not guess, do not name the place."""
 
 VLM_PROMPT = """You write alt text for a photo on a senior-living community website.
 Look at the photo and write ONE sentence of 8 to 18 words, at most 125 characters.
@@ -124,17 +131,22 @@ def run_qwen(spec, files, alts, title, text):
     out = {}
     for p in files:
         label = gates.staff_label(alts.get(og_url(p), ""))
-        prompt = VLM_PROMPT.format(title=title, text=text[:1200], label=(f"STAFF LABEL: {label}\n" if label else ""))
+        prompt = DESCRIBE_PROMPT if spec.get("fuse") else VLM_PROMPT.format(title=title, text=text[:1200], label=(f"STAFF LABEL: {label}\n" if label else ""))
         msgs = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}]
         chat = processor.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
         t1 = time.time()
         with Image.open(p) as im:
             inputs = processor(text=[chat], images=[im.convert("RGB")], return_tensors="pt").to("cuda")
         with torch.no_grad():
-            gen = model.generate(**inputs, max_new_tokens=60, do_sample=False)
+            gen = model.generate(**inputs, max_new_tokens=140 if spec.get("fuse") else 60, do_sample=False)
         raw = processor.batch_decode(gen[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
         sec = time.time() - t1
-        out[p.name] = {"alt": clean(raw), "raw": raw.strip(), "sec": round(sec, 2)}
+        if spec.get("fuse"):
+            alt = gates.fuse_alt(raw.strip(), title, text, label=label, limit=150, words="12 to 24")
+            alt = gates.fix_names(alt)[0]
+        else:
+            alt = clean(raw)
+        out[p.name] = {"alt": alt, "raw": raw.strip(), "sec": round(sec, 2)}
         log.info(f"  {p.name[:44]:<44} {sec:4.1f}s  {out[p.name]['alt']}")
     peak = torch.cuda.max_memory_allocated() / 1024 ** 2
     del model

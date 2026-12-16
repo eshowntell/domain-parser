@@ -100,13 +100,18 @@ def staff_label(existing_alt: str) -> str:
     return t
 
 
-def fuse_alt(caption: str, title: str, page_text: str, ocr: str = "", label: str = "") -> str:
+def fuse_alt(caption: str, title: str, page_text: str, ocr: str = "", label: str = "", limit: int = 125, words: str = "8 to 18", allow_name: bool = True, extra: str = "") -> str:
     """Alt text from a Florence caption + the page's title/text, written by the configured LLM (config.LLM_TASKS['rewrite']).
     The model never sees the image. Returns '' if the call fails (caller falls back to the plain caption)."""
     from rewrite_utils import llm_complete
     prompt = (f"PAGE TITLE: {title}\nPAGE TEXT (excerpt): {page_text[:1500]}\n\nMACHINE CAPTION OF THE PHOTO: {caption}\n"
               f"{('STAFF LABEL: ' + label + chr(10)) if label else ''}"
-              f"{('TEXT FOUND IN THE PHOTO: ' + ocr) if ocr else ''}\n\nAlt text:")
-    out, _ = llm_complete(FUSE_SYSTEM, prompt, task="rewrite", max_tokens=80, temperature=0.2)
+              f"{('TEXT FOUND IN THE PHOTO: ' + ocr) if ocr else ''}\n"
+              + ("NAME POLICY: you may name the community/place once.\n" if allow_name else
+                 "NAME POLICY: do NOT name the community or place in this alt text; describe only the photo.\n")
+              + "\nAlt text:")
+    system = FUSE_SYSTEM.replace("8 to 18 words, at most 125 characters", f"{words} words, at most {limit} characters")
+    system += ("\n" + extra) if extra else ""
+    out, _ = llm_complete(system, prompt, task="rewrite", max_tokens=120, temperature=0.2)
     out = fix_names((out or "").strip().strip('"').strip())[0]
-    return trim_alt(out)
+    return trim_alt(out, limit + 25)

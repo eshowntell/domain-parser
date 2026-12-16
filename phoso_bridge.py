@@ -280,6 +280,15 @@ def _load_og_alts():
     return {}
 
 
+def _load_alt_db():
+    """Pre-built alt text database {og_url: {alt, ...}} from media_alt_qwen.py. {} if none."""
+    path = getattr(config, "MEDIA_ALT_DB", "")
+    if path and os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
 def cmd_reconcile(phoso_dir, test_mode):
     log.info("=" * 65)
     log.info("phoso_bridge --reconcile")
@@ -296,13 +305,16 @@ def cmd_reconcile(phoso_dir, test_mode):
     report_rows = []
     used_names = set()
     og_alts = _load_og_alts()
+    alt_db = _load_alt_db() if getattr(config, "MEDIA_ALT_MODE", "") == "qwen_db" else {}
+    if alt_db:
+        log.info(f"  Alt database: {len(alt_db)} records ({config.MEDIA_ALT_DB})")
     og_ctx = {}
     if getattr(config, "MEDIA_PAGE_CONTEXT", "") and os.path.exists(config.MEDIA_PAGE_CONTEXT):
         with open(config.MEDIA_PAGE_CONTEXT, encoding="utf-8") as f:
             og_ctx = json.load(f)
     counts = {"matched": 0, "ambiguous": 0, "orphan": 0,
               "florence": 0, "template": 0, "none": 0, "total": 0,
-              "alt_existing": 0, "alt_fused": 0, "alt_existing_rejected": 0, "name_fixes": 0}
+              "alt_existing": 0, "alt_fused": 0, "alt_db": 0, "alt_existing_rejected": 0, "name_fixes": 0}
 
     for path, category in iter_final_images(phoso_dir):
         counts["total"] += 1
@@ -367,7 +379,11 @@ def cmd_reconcile(phoso_dir, test_mode):
                 counts["alt_existing_rejected"] += 1
         chosen, source = "", ""
         ctx = og_ctx.get(rec["og_url"]) if rec["og_url"] else None
-        if getattr(config, "MEDIA_ALT_MODE", "existing") == "fused" and csource == "florence" and ctx:
+        db_rec = alt_db.get(rec["og_url"]) if rec["og_url"] else None
+        if db_rec and db_rec.get("alt"):
+            chosen, source = media_gates.fix_names(db_rec["alt"])[0], "qwen_db"
+            counts["alt_db"] += 1
+        elif getattr(config, "MEDIA_ALT_MODE", "existing") in ("fused", "qwen_db") and csource == "florence" and ctx:
             chosen = media_gates.fuse_alt(caption, ctx.get("title", ""), ctx.get("text", ""),
                                           label=media_gates.staff_label(existing) if getattr(config, "MEDIA_USE_STAFF_LABEL", True) else "")
             if chosen:
@@ -381,7 +397,7 @@ def cmd_reconcile(phoso_dir, test_mode):
             rec["name_fixes"] = ex_fixes
         if chosen:
             rec["alt_text"], rec["alt_source"] = chosen, source
-            rec["description"] = chosen if source == "fused" else (existing if source == "existing" else rec["description"])
+            rec["description"] = chosen if source in ("fused", "qwen_db") else (existing if source == "existing" else rec["description"])
             if getattr(config, "MEDIA_NAME_FROM_EXISTING", True) and seo_slug(chosen):
                 used_names.discard(rec["new_name"].lower())
                 rec["new_name"] = _dedupe(seo_slug(chosen), path.suffix.lower(), used_names)
@@ -430,7 +446,7 @@ def cmd_reconcile(phoso_dir, test_mode):
     log.info(f"\n  Images:        {counts['total']}")
     log.info(f"  Caption source: florence={counts['florence']}  "
              f"template={counts['template']}  none={counts['none']}")
-    log.info(f"  Alt text:      fused={counts['alt_fused']}  kept existing={counts['alt_existing']}  existing rejected={counts['alt_existing_rejected']}  "
+    log.info(f"  Alt text:      database={counts['alt_db']}  fused={counts['alt_fused']}  kept existing={counts['alt_existing']}  existing rejected={counts['alt_existing_rejected']}  "
              f"name fixes={counts['name_fixes']}")
     if not test_mode:
         log.info(f"  Join:          matched={counts.get('matched',0)}  "

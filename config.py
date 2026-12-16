@@ -221,7 +221,13 @@ NAME_FIXES         = {"Lilian Pratt": "Lillian Pratt", "Lilian-Pratt": "Lillian-
 #   "fused"    = LLM writes it from the Florence caption + the page title/text (media_gates.fuse_alt); falls back to
 #                the old site's alt (if it passes the gate), then to the plain Florence caption.
 #   "existing" = old site's alt if it passes the gate, else the Florence caption.
-MEDIA_ALT_MODE = "fused"
+#   "qwen_db"  = look the image up in MEDIA_ALT_DB (built by media_alt_qwen.py: Qwen2.5-VL describes the photo, the LLM
+#                fuses it with the page text; at most MEDIA_NAME_CAP of a page's photos name the page subject).
+#                No AI runs during reconcile, so this works on a machine without a GPU. Images missing from the
+#                database fall back to "fused" behaviour.
+MEDIA_ALT_MODE = "qwen_db"
+MEDIA_ALT_DB   = os.path.join(DATA_DIR, "06_media_alt_db.json")
+MEDIA_NAME_CAP = 0.25
 # Pass the old site's short label (e.g. "Dining Room") to the alt-text writer as a hint for the kind of room.
 MEDIA_USE_STAFF_LABEL = True
 # {og_url: {"title":..., "text":...}} - the page each image appears on; written by 6b_media_page.py.
