@@ -87,11 +87,14 @@ def main():
     files = sorted(p for p in base.rglob("*") if p.suffix.lower() in IMG)
     if a.limit:
         files = files[:a.limit]
-    import media_captioner_bakeoff as bk   # page context + staff labels + og url helper
-    bk.BASE = base
-    title, text = bk.page_context()
+    def og_url(p: Path) -> str:
+        return config.SITE_URL.rstrip("/") + "/" + p.relative_to(base).as_posix()
     with open(config.MEDIA_OG_ALTS, encoding="utf-8") as f:
         og_alts = json.load(f)
+    with open(config.MEDIA_PAGE_CONTEXT, encoding="utf-8") as f:
+        ctx = json.load(f)       # {og_url: {title, text, page}} written by 6b_media_page.py, one entry per image
+    # pages: photos are grouped by the page they appear on; each page gets its own context and its own name cap
+    page_of = [(ctx.get(og_url(p), {}).get("page") or ctx.get(og_url(p), {}).get("title") or "") for p in files]
 
     prev = {}
     if os.path.exists(a.db):
@@ -99,7 +102,7 @@ def main():
             prev = json.load(f)
     peak = 0
     if a.reuse_descriptions:
-        descs = [prev[bk.og_url(p)]["description"] for p in files]
+        descs = [prev[og_url(p)]["description"] for p in files]
     else:
         t0 = time.time()
         torch, proc, model = load_qwen()
@@ -112,27 +115,33 @@ def main():
         del model
         torch.cuda.empty_cache()
 
-    allowed = choose_name_slots(descs)
-    log.info(f"Name cap {NAME_CAP:.0%}: {sum(allowed)} of {len(files)} photos may name the subject")
+    allowed = [False] * len(files)
+    for pg in dict.fromkeys(page_of):
+        idx = [i for i, g in enumerate(page_of) if g == pg]
+        for i, ok in zip(idx, choose_name_slots([descs[i] for i in idx])):
+            allowed[i] = ok
+        log.info(f"Name cap {NAME_CAP:.0%}, page {pg or '(none)'}: {sum(allowed[i] for i in idx)} of {len(idx)} photos may name the subject")
     db = {}
     if os.path.exists(a.db):
         with open(a.db, encoding="utf-8") as f:
             db = json.load(f)
     for p, d, ok in zip(files, descs, allowed):
-        og = bk.og_url(p)
+        og = og_url(p)
+        c = ctx.get(og, {})
+        title, text = c.get("title", ""), c.get("text", "")
         label = gates.staff_label(og_alts.get(og, ""))
         alt = gates.fuse_alt(d, title, text, label=label, limit=140, words="12 to 20", allow_name=ok, extra=TIGHT)
         alt = gates.fix_names(alt)[0]
         db[og] = {"file": p.name, "alt": alt, "description": d, "label": label, "name_allowed": ok,
-                  "model": MODEL_ID, "page_title": title}
+                  "model": MODEL_ID, "page_title": title, "page": c.get("page", "")}
         log.info(f"  {'N' if ok else '-'} {p.name[:40]:<40} {alt}")
     os.makedirs(os.path.dirname(a.db), exist_ok=True)
     with open(a.db, "w", encoding="utf-8") as f:
         json.dump(db, f, indent=2, ensure_ascii=False)
     subj = a.subject or ""
     if subj:
-        named = [p.name for p, ok in zip(files, allowed) if re.search(re.escape(subj), db[bk.og_url(p)]["alt"], re.I)]
-        leaks = [p.name for p, ok in zip(files, allowed) if not ok and re.search(re.escape(subj), db[bk.og_url(p)]["alt"], re.I)]
+        named = [p.name for p, ok in zip(files, allowed) if re.search(re.escape(subj), db[og_url(p)]["alt"], re.I)]
+        leaks = [p.name for p, ok in zip(files, allowed) if not ok and re.search(re.escape(subj), db[og_url(p)]["alt"], re.I)]
         log.info(f"\nSubject '{subj}' appears in {len(named)}/{len(files)} alts ({len(named) / max(len(files), 1):.0%}); "
                  f"not-allowed leaks: {len(leaks)} {leaks}")
     log.info(f"Wrote {len(db)} records -> {a.db}   peak VRAM {peak:.0f} MB")

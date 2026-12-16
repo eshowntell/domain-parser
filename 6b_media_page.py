@@ -143,7 +143,7 @@ def main() -> None:
         with open(config.MEDIA_PAGE_CONTEXT, encoding="utf-8") as f:
             ctx = json.load(f)
     for item in batch:
-        ctx[config.SITE_URL.rstrip("/") + urlparse(item["url"]).path] = {"title": title, "text": text}
+        ctx[config.SITE_URL.rstrip("/") + urlparse(item["url"]).path] = {"title": title, "text": text, "page": page}
     with open(config.MEDIA_PAGE_CONTEXT, "w", encoding="utf-8") as f:
         json.dump(ctx, f, indent=2, ensure_ascii=False)
 

@@ -133,6 +133,17 @@ _SLUG_STOP = frozenset({
     "the", "a", "an", "of", "on", "in", "with", "and", "is", "are", "at", "to",
     "photographed", "image", "shows", "showing", "mood", "light", "that", "this",
     "depicts", "there", "some", "for", "its", "it",
+    # filler that alt-text sentences are full of but that makes poor file names
+    "featuring", "features", "feature", "beside", "plus", "near", "along", "behind", "surrounded", "while",
+    "also", "has", "have", "includes", "including", "cozy", "various", "several", "multiple", "other",
+    "by", "from", "into", "onto", "over", "under", "around", "against", "visible", "background",
+})
+# Words a file name should not END on after the word cap cuts it (colours, numbers, adjectives waiting for their noun).
+_SLUG_DANGLE = frozenset({
+    "white", "black", "blue", "red", "green", "gray", "grey", "beige", "brown", "yellow", "pink", "gold", "golden",
+    "dark", "light", "two", "three", "four", "five", "six", "one", "round", "matching", "stainless", "patterned",
+    "wooden", "large", "small", "tiled", "floral", "tufted", "trimmed", "carpeted", "colored", "steel", "gabled",
+    "brick", "granite", "glass", "wood", "set", "style", "tudor", "front",
 })
 _CAPTION_LEADS = ("the image shows ", "the image is ", "this image shows ",
                   "the image depicts ", "an image of ", "a photo of ")
@@ -149,6 +160,7 @@ def seo_slug(caption, max_words=6):
         if low.startswith(lead):
             text = text[len(lead):]
             break
+    text = re.sub(r"['\u2019]s\b", "", text)          # Pratt's -> Pratt (no stray "-s")
     toks = [w for w in re.sub(r"[^a-z0-9 ]", " ", text.lower()).split()
             if w not in _SLUG_STOP]
     seen, uniq = set(), []              # drop repeated words so the cap fills with distinct ones
@@ -156,7 +168,10 @@ def seo_slug(caption, max_words=6):
         if w not in seen:
             seen.add(w)
             uniq.append(w)
-    return "-".join(uniq[:max_words])
+    cut = uniq[:max_words]
+    while len(cut) > 3 and cut[-1] in _SLUG_DANGLE:     # don't end on "-white", "-two", "-round"
+        cut.pop()
+    return "-".join(cut)
 
 
 def category_slug(category):
