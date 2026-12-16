@@ -227,6 +227,9 @@ NAME_FIXES         = {"Lilian Pratt": "Lillian Pratt", "Lilian-Pratt": "Lillian-
 #                database fall back to "fused" behaviour.
 MEDIA_ALT_MODE = "qwen_db"
 MEDIA_ALT_DB   = os.path.join(DATA_DIR, "06_media_alt_db.json")
+# Downloaded originals live ON THE PROJECT DRIVE (not ~/Downloads) so the whole media database moves between machines.
+MEDIA_DOWNLOAD_DIR = os.path.join(BASE_DIR, "media_downloads")
+MEDIA_MIN_PX = 64     # direct reconcile culls images smaller than this on either side (icons, spacers)
 MEDIA_NAME_CAP = 0.25
 # Pass the old site's short label (e.g. "Dining Room") to the alt-text writer as a hint for the kind of room.
 MEDIA_USE_STAFF_LABEL = True

@@ -304,14 +304,62 @@ def _load_alt_db():
     return {}
 
 
-def cmd_reconcile(phoso_dir, test_mode):
+def _portable(path):
+    """Store paths under the project drive as relative (so the drive can move between machines/letters)."""
+    try:
+        return Path(path).resolve().relative_to(Path(config.BASE_DIR).resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _resolve(path):
+    p = Path(path)
+    return p if p.is_absolute() else Path(config.BASE_DIR) / p
+
+
+def _iter_direct(download_dir):
+    """Direct mode (no Phoso): rebuild Map 1 from the download tree, cull tiny images, collapse exact duplicates.
+    Yields (path, 'unsorted', manifest_entry, also_urls). Culled/duplicate info goes to data/06_media_culled.json."""
+    from PIL import Image
+    cmd_og_manifest(download_dir)
+    with open(config.MEDIA_OG_MANIFEST, encoding="utf-8") as f:
+        entries = json.load(f)
+    seen, culled, out = {}, [], []
+    min_px = getattr(config, "MEDIA_MIN_PX", 64)
+    for e in entries:
+        path = Path(e["local_path"])
+        try:
+            with Image.open(path) as im:
+                w, h = im.size
+        except Exception as ex:
+            culled.append({"og_url": e["og_url"], "reason": f"unreadable: {ex}"})
+            continue
+        if min(w, h) < min_px:
+            culled.append({"og_url": e["og_url"], "reason": f"too small ({w}x{h})"})
+            continue
+        key = e.get("sha256") or e.get("phash") or e["og_url"]
+        if key in seen:                       # same pixels under another URL: one upload, both URLs mapped to it
+            seen[key]["also"].append(e["og_url"])
+            continue
+        rec = {"path": path, "entry": e, "also": []}
+        seen[key] = rec
+        out.append(rec)
+    with open(os.path.join(config.DATA_DIR, "06_media_culled.json"), "w", encoding="utf-8") as f:
+        json.dump(culled, f, indent=2)
+    dups = sum(len(r["also"]) for r in out)
+    log.info(f"  Direct mode: {len(out)} unique images, {dups} duplicate URLs collapsed, {len(culled)} culled")
+    for r in out:
+        yield r["path"], "unsorted", r["entry"], r["also"]
+
+
+def cmd_reconcile(phoso_dir, test_mode, direct_dir=None):
     log.info("=" * 65)
     log.info("phoso_bridge --reconcile")
     log.info(f"  Phoso output: {phoso_dir}")
     log.info(f"  Mode:         {'TEST (no og-join)' if test_mode else 'full'}")
 
-    og_entries, og_index = (None, None) if test_mode else _load_og_index()
-    if not test_mode and not og_index:
+    og_entries, og_index = (None, None) if (test_mode or direct_dir) else _load_og_index()
+    if not test_mode and not direct_dir and not og_index:
         log.error(f"  Map 1 not found ({config.MEDIA_OG_MANIFEST}). Run --og-manifest "
                   f"first, or use --test to preview naming without the join.")
         sys.exit(1)
@@ -331,7 +379,11 @@ def cmd_reconcile(phoso_dir, test_mode):
               "florence": 0, "template": 0, "none": 0, "total": 0,
               "alt_existing": 0, "alt_fused": 0, "alt_db": 0, "alt_existing_rejected": 0, "name_fixes": 0}
 
-    for path, category in iter_final_images(phoso_dir):
+    if direct_dir:
+        items = _iter_direct(direct_dir)
+    else:
+        items = ((p_, c_, None, []) for p_, c_ in iter_final_images(phoso_dir))
+    for path, category, direct_entry, also_urls in items:
         counts["total"] += 1
         caption = _read_caption(path)
         caption, cap_fixes = media_gates.fix_names(caption)          # name-spelling gate
@@ -348,7 +400,7 @@ def cmd_reconcile(phoso_dir, test_mode):
         alt_text = media_gates.trim_alt(caption) if csource == "florence" else ""
 
         rec = {
-            "final_local_path": str(path),
+            "final_local_path": _portable(path),
             "final_category":   category,
             "caption":          caption,
             "caption_source":   csource,
@@ -366,7 +418,13 @@ def cmd_reconcile(phoso_dir, test_mode):
             "wp_url": "", "wp_id": "",
         }
 
-        if not test_mode:
+        if direct_entry:
+            rec["join_status"], rec["join_distance"] = "direct", 0
+            counts["direct"] = counts.get("direct", 0) + 1
+            rec["og_url"], rec["og_name"] = direct_entry["og_url"], direct_entry["og_name"]
+            rec["og_library_path"] = direct_entry["og_library_path"]
+            rec["also_og_urls"] = also_urls
+        elif not test_mode:
             fph = None
             try:
                 import imagehash
@@ -534,7 +592,7 @@ def cmd_upload(do_post):
 
     uploaded = skipped = failed = 0
     for r in rows:
-        src = r["final_local_path"]
+        src = _resolve(r["final_local_path"])
         if r.get("wp_url"):
             skipped += 1
             continue
@@ -561,7 +619,8 @@ def cmd_upload(do_post):
                 })
             r["wp_url"], r["wp_id"] = new_url, new_id
             if r.get("og_url"):
-                media_map[r["og_url"]] = {"url": new_url, "id": new_id}
+                for u in [r["og_url"]] + list(r.get("also_og_urls") or []):
+                    media_map[u] = {"url": new_url, "id": new_id}
             uploaded += 1
         except Exception as e:
             log.warning(f"  upload failed for {r['new_name']}: {e}")
@@ -593,6 +652,7 @@ def main():
     mode.add_argument("--upload",      action="store_true", help="Upload renamed media to the new site")
     ap.add_argument("--download-dir", default=None, help="(og-manifest) download tree root")
     ap.add_argument("--phoso-dir",    default=config.PHOSO_OUTPUT_DIR, help="Phoso output folder")
+    ap.add_argument("--direct",       action="store_true", help="(reconcile) no Phoso: use the --download-dir tree itself (dedupe + cull small)")
     ap.add_argument("--test",         action="store_true", help="(reconcile) skip og-join; preview naming only")
     ap.add_argument("--post",         action="store_true", help="(upload) actually POST (default dry-run)")
     args = ap.parse_args()
@@ -602,7 +662,7 @@ def main():
             ap.error("--og-manifest requires --download-dir")
         cmd_og_manifest(args.download_dir)
     elif args.reconcile:
-        cmd_reconcile(args.phoso_dir, args.test)
+        cmd_reconcile(args.phoso_dir, args.test, (args.download_dir or config.MEDIA_DOWNLOAD_DIR) if args.direct else None)
     elif args.report:
         cmd_report()
     elif args.upload:

@@ -29,3 +29,6 @@ hf_cache/
 
 # Test photos for the captioner bake-off (copied from the old site)
 bakeoff_images/
+
+# Downloaded media originals (live on the project drive, rebuilt by the media step)
+media_downloads/
