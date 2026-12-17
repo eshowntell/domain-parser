@@ -33,3 +33,4 @@ bakeoff_images/
 # Downloaded media originals (live on the project drive, rebuilt by the media step)
 media_downloads/
 media_variants_backup/
+media_cull_bin/

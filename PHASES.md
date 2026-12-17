@@ -1,4 +1,4 @@
-# Phases and verification tracker
+﻿# Phases and verification tracker
 
 Started 2026-12-15. This is the one place that tracks **which phases of the pipeline have been checked**.
 It follows the real pipeline (`python run.py` lists every step; `PIPELINE.md` explains each one) and adds the theme work done since.
@@ -69,7 +69,7 @@ The prompts and page types still describe a theme we did not get; see `THEME_MIS
 - [x] Theme vocabulary (`theme_vocab.py`, `theme_vocab.json`) read from the theme and used by the prompts; retired `ftj-*` classes and the wrong colors removed from the prompts and `PAGE_TYPE_CONFIG`
 - [x] Theme lint (`theme_lint.py`): runs after each rewrite and warns at upload; flags retired classes, off-palette colors, unknown blocks, H1, leftover prices and tokens
 - [ ] Lint run across 3+ page types; fix whatever it finds
-- [ ] Link targets carried through the extract and rewrite (today only the text survives; the badge lost its link)
+- [x] Link targets carried through the extract and rewrite (2026-12-17: `link_tools.py`, links kept inline as [text](href), 1:1 link check per page, badge re-linked; per-page inventory `7a_link_inventory.py`)
 - [ ] A rule for which buttons go in the sidebar (today the page's note decides)
 - [ ] Featured image / hero rule for migrated pages
 - [ ] 3+ more page types look right (see the rehearsal list). **First 5 tried 2026-12-15** (memory care, FAQ, management team, downsize quiz, Proctor District): all rewrote, uploaded as drafts (IDs 32 to 36), no lint errors, no H1; 4 viewed in the browser. Open items from that run are the next five lines
@@ -178,3 +178,4 @@ Pass means: no stray H1, no `$` left where buttons replace prices, no `alpha.loc
 | 2026-12-15 | 2c Embeds | Roobrik survey rendered on beta | Claude, browser pane |
 | 2026-12-15 | 2c Pages | 5 more pages (memory care, FAQ, team, quiz, community): lint clean of errors, no H1; memory care, FAQ, team and quiz seen in the browser (accordions, sidebar, full-width survey ok; images not loadable in the pane; a $5,000 fee left on memory care) | Claude, browser pane |
 | | | | |
+

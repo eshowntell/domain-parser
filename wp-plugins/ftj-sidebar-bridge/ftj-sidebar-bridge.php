@@ -22,7 +22,8 @@ add_action( 'init', function () {
 	);
 	register_block_type( 'ftj/sidebar-content', array(
 		'attributes'      => array(
-			// top = above the theme's global sidebar boxes; bottom = below them; last = very last thing in the sidebar
+			// top = above the theme's global sidebar boxes; bottom = below them; last = very last thing in the sidebar;
+			// below = NOT in the sidebar: full width under the content + sidebar (used for the photo album)
 			'position' => array( 'type' => 'string', 'default' => 'top' ),
 		),
 		'editor_script'   => 'ftj-sidebar-bridge-editor',
@@ -35,7 +36,7 @@ function ftj_sidebar_bridge_render( $attributes, $content ) {
 	global $ftj_sidebar_rows;
 	if ( ! is_admin() && ! is_feed() && trim( $content ) !== '' ) {
 		$pos = isset( $attributes['position'] ) ? $attributes['position'] : 'top';
-		if ( ! in_array( $pos, array( 'top', 'bottom', 'last' ), true ) ) { $pos = 'top'; }
+		if ( ! in_array( $pos, array( 'top', 'bottom', 'last', 'below' ), true ) ) { $pos = 'top'; }
 		$ftj_sidebar_rows[] = array( 'pos' => $pos, 'html' => $content );
 	}
 	return '';
@@ -60,4 +61,190 @@ add_action( 'dynamic_sidebar_before', function ( $index ) {
 } );
 add_action( 'dynamic_sidebar_after', function ( $index ) {
 	if ( 'page-sidebar' === $index ) { ftj_sidebar_bridge_print( array( 'bottom', 'last' ) ); }
+} );
+
+/** Rows marked below: full width, under the content + sidebar row, just before the footer. */
+add_action( 'get_footer', function () {
+	global $ftj_sidebar_rows;
+	$html = '';
+	foreach ( (array) $ftj_sidebar_rows as $k => $row ) {
+		if ( 'below' === $row['pos'] ) { $html .= $row['html']; unset( $ftj_sidebar_rows[ $k ] ); }
+	}
+	if ( '' === $html ) { return; }
+	echo '<style>
+.ftj-below .content-info-wrap{display:block;padding:0 0 60px}
+.ftj-below .wp-block-gallery{display:grid !important;grid-template-columns:repeat(3,1fr);gap:16px;margin:0;padding:0}
+.ftj-below .wp-block-gallery figure.wp-block-image{margin:0 !important;width:100% !important;max-width:none !important;flex:none}
+.ftj-below .wp-block-gallery figure.wp-block-image a{display:block}
+.ftj-below .wp-block-gallery figure.wp-block-image img{display:block;width:100% !important;max-width:none;height:240px;object-fit:cover;border-radius:6px}
+@media(max-width:900px){.ftj-below .wp-block-gallery{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.ftj-below .wp-block-gallery{grid-template-columns:1fr}}
+</style>';
+	// Same wrappers as the theme's page template (content-info-wrap = 90% wide, max 1400px, centred) so the album
+	// spans exactly from the left edge of the content column to the right edge of the sidebar.
+	echo '<section class="content-blocks int ftj-below"><div class="content wrap"><div class="content-info-wrap">' . $html . '</div></div></section>';
+} );
+
+/**
+ * Page flow, measured in the browser (desktop layout only):
+ *  1. Under a short sidebar: content that would start below the bottom of the sidebar moves into a full-width block
+ *     under the content + sidebar row (before the photo album), so there is no empty column.
+ *  2. Wherever the page has no sidebar beside the text (that full-width block, or a page without a sidebar), a lone
+ *     image stacked directly above or below a text section is put side by side with it: text then image = image on
+ *     the right; image then text = image on the left. Stacks again on small screens.
+ * Turn off with   add_filter( 'ftj_sidebar_bridge_flow_below', '__return_false' );   (1)
+ *                 add_filter( 'ftj_sidebar_bridge_side_by_side', '__return_false' );  (2)
+ */
+add_action( 'wp_footer', function () {
+	if ( ! is_singular() || is_home() || is_archive() ) { return; }
+	$flow = apply_filters( 'ftj_sidebar_bridge_flow_below', true ) ? 1 : 0;
+	$sbs  = apply_filters( 'ftj_sidebar_bridge_side_by_side', true ) ? 1 : 0;
+	if ( ! $flow && ! $sbs ) { return; }
+	?>
+<style>
+.page .content-info-wrap>aside{box-sizing:border-box;background:#efecdb;border-radius:20px;padding:26px 24px 24px}
+.page .content-info-wrap>aside>*:last-child,.page .content-info-wrap>aside .ftj-sidebar-bridge:last-child{margin-bottom:0 !important}
+.page .content-info-wrap>aside figure.wp-block-image{display:flex;justify-content:center;margin:0 auto;text-align:center}
+.page .content-info-wrap>aside figure.wp-block-image img{margin:0 auto}
+.page .content-info-wrap>aside .has-light-tan-background-color{background-color:#e4dfc2 !important}
+.ftj-sbs{display:flex;gap:40px;align-items:center;margin:0 0 1.5em}
+.ftj-sbs>.ftj-sbs-text{flex:1 1 0;min-width:0}
+.ftj-sbs>figure.wp-block-image{flex:0 0 38%;max-width:38%;margin:0;display:flex;align-items:center;justify-content:center}
+.ftj-sbs>figure.wp-block-image img{display:block;width:auto;max-width:100%;height:auto}
+.content-info-wrap>.content-info>figure.wp-block-image{display:flex;justify-content:center;margin-left:auto;margin-right:auto}
+.content-info-wrap>.content-info>figure.wp-block-image img{width:auto;max-width:100%;height:auto}
+@media(max-width:900px){.ftj-sbs{display:block}.ftj-sbs>figure.wp-block-image{max-width:100%}}
+</style>
+<script>
+( function () {
+	var FLOW = <?php echo (int) $flow; ?>, SBS = <?php echo (int) $sbs; ?>;
+	var moved = [], split = null;   // split = { orig, clone }: a list continued full width below the sidebar
+	function isText( n ) { return /^(P|UL|OL|H[1-6])$/.test( n.tagName ) || n.classList.contains( 'wp-block-buttons' ); }
+	function isHead( n ) { return /^H[1-6]$/.test( n.tagName ); }
+	function isImg( n ) { return n.tagName === 'FIGURE' && n.classList.contains( 'wp-block-image' ); }
+	function hasBody( run ) { return run.some( function ( n ) { return ! isHead( n ); } ); }
+
+	function undoSbs() {
+		Array.prototype.slice.call( document.querySelectorAll( '.ftj-sbs' ) ).forEach( function ( w ) {
+			var parent = w.parentNode;
+			Array.prototype.slice.call( w.children ).forEach( function ( c ) {
+				if ( c.classList.contains( 'ftj-sbs-text' ) ) {
+					Array.prototype.slice.call( c.children ).forEach( function ( t ) { parent.insertBefore( t, w ); } );
+				} else { parent.insertBefore( c, w ); }
+			} );
+			parent.removeChild( w );
+		} );
+	}
+
+	function sideBySide( box ) {
+		var kids = Array.prototype.slice.call( box.children ), used = [], i, k;
+		for ( i = 0; i < kids.length; i++ ) {
+			var img = kids[ i ];
+			if ( ! isImg( img ) || used.indexOf( img ) > -1 ) { continue; }
+			var run = [], left = false;
+			for ( k = i - 1; k >= 0 && isText( kids[ k ] ) && used.indexOf( kids[ k ] ) < 0; k-- ) {   // section above: up to and including its heading
+				run.unshift( kids[ k ] );
+				if ( isHead( kids[ k ] ) ) { break; }
+			}
+			if ( ! hasBody( run ) ) {                                                                    // else the section below
+				run = []; left = true;
+				for ( k = i + 1; k < kids.length && isText( kids[ k ] ); k++ ) {
+					if ( isHead( kids[ k ] ) && run.length && hasBody( run ) ) { break; }
+					run.push( kids[ k ] );
+				}
+				if ( ! hasBody( run ) ) { continue; }
+			}
+			var wrap = document.createElement( 'div' ), txt = document.createElement( 'div' );
+			wrap.className = 'ftj-sbs'; txt.className = 'ftj-sbs-text';
+			box.insertBefore( wrap, left ? img : run[ 0 ] );
+			if ( left ) { wrap.appendChild( img ); }
+			run.forEach( function ( n ) { txt.appendChild( n ); used.push( n ); } );
+			wrap.appendChild( txt );
+			if ( ! left ) { wrap.appendChild( img ); }
+			used.push( img );
+		}
+	}
+
+	function undoSplit() {
+		if ( split ) {
+			while ( split.clone.firstChild ) { split.orig.appendChild( split.clone.firstChild ); }
+			if ( split.clone.parentNode ) { split.clone.parentNode.removeChild( split.clone ); }
+			split.orig.style.marginBottom = '';
+			split = null;
+		}
+	}
+
+	function run() {
+		undoSbs();
+		undoSplit();
+		var wrap = document.querySelector( '.content-info-wrap' ), boxes = [], desktop = true;
+		var info = wrap && wrap.querySelector( ':scope > .content-info' ), aside = wrap && wrap.querySelector( ':scope > aside' );
+		var tail = document.getElementById( 'ftj-flow-tail' );
+		if ( info ) {
+			moved.forEach( function ( n ) { info.appendChild( n ); } );   // put anything moved earlier back, so measuring starts from the original layout
+			moved = [];
+			if ( tail ) { tail.style.display = 'none'; }
+			wrap.style.paddingBottom = '';
+		}
+		if ( wrap && info ) {
+			desktop = getComputedStyle( wrap ).flexDirection === 'row' && ( ! aside || aside.getBoundingClientRect().left > info.getBoundingClientRect().left );
+			if ( ! aside || ! aside.children.length ) { boxes.push( info ); }                              // page without a sidebar
+			else if ( desktop && FLOW ) {
+				// keep in the column every block that ends within 60px of the sidebar's bottom edge (so a short heading +
+				// paragraph fills the gap beside the badge); the first block that ends lower, and all after it, go full width
+				var limit = aside.getBoundingClientRect().bottom, kids = Array.prototype.slice.call( info.children ), cut = -1, i;
+				for ( i = 0; i < kids.length; i++ ) {
+					if ( kids[ i ].getBoundingClientRect().bottom > limit + 60 ) { cut = i; break; }
+				}
+				var listSplit = null;
+				if ( cut > 0 && /^(UL|OL)$/.test( kids[ cut ].tagName ) ) {                                   // a list that runs past the sidebar: first items stay beside it, the rest continue full width
+					var lis = Array.prototype.slice.call( kids[ cut ].children ), keep = 0;
+					while ( keep < lis.length && lis[ keep ].getBoundingClientRect().bottom <= limit + 20 ) { keep++; }
+					if ( keep >= 2 && lis.length - keep >= 2 ) { listSplit = { el: kids[ cut ], from: keep }; cut++; }
+				}
+				if ( ! listSplit ) {
+					while ( cut > 1 && isHead( kids[ cut - 1 ] ) ) { cut--; }                                // never strand a heading at the end of the column
+				}
+				if ( cut > 0 ) {
+					if ( ! tail ) {
+						tail = document.createElement( 'div' );
+						tail.id = 'ftj-flow-tail';
+						tail.className = 'content-info';
+						tail.style.cssText = 'width:90%;max-width:1400px;margin:0 auto;padding-bottom:60px';
+						wrap.parentNode.insertBefore( tail, wrap.nextSibling );
+					}
+					tail.style.display = '';
+					if ( listSplit ) {
+						var clone = listSplit.el.cloneNode( false ), all = Array.prototype.slice.call( listSplit.el.children );
+						if ( listSplit.el.tagName === 'OL' ) { clone.setAttribute( 'start', ( parseInt( listSplit.el.getAttribute( 'start' ) || '1', 10 ) + listSplit.from ) ); }
+						all.slice( listSplit.from ).forEach( function ( li ) { clone.appendChild( li ); } );
+						listSplit.el.style.marginBottom = '0';
+						clone.style.marginTop = '0';
+						tail.appendChild( clone );
+						split = { orig: listSplit.el, clone: clone };
+					}
+					moved = kids.slice( cut );
+					moved.forEach( function ( n ) { tail.appendChild( n ); } );
+					wrap.style.paddingBottom = listSplit ? '0' : '40px';
+					boxes.push( tail );
+				}
+			}
+		} else {
+			var full = document.querySelector( '.content-blocks.full > .content' );                          // the theme's "Full" template: no sidebar
+			if ( full ) { boxes.push( full ); }
+		}
+		if ( SBS && desktop ) { boxes.forEach( sideBySide ); }
+	}
+	var t;
+	function later() { clearTimeout( t ); t = setTimeout( run, 150 ); }
+	if ( document.readyState === 'loading' ) { document.addEventListener( 'DOMContentLoaded', run ); } else { run(); }
+	window.addEventListener( 'load', run );
+	window.addEventListener( 'resize', later );
+	if ( window.ResizeObserver ) {                                   // the sidebar grows when the survey widget / images load
+		var a = document.querySelector( '.content-info-wrap > aside' );
+		if ( a ) { new ResizeObserver( later ).observe( a ); }
+	}
+} )();
+</script>
+	<?php
 } );

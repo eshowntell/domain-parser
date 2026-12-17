@@ -1,4 +1,4 @@
-# FTJ Sidebar Bridge
+﻿# FTJ Sidebar Bridge
 
 A small WordPress plugin for the Franke Tobey Jones 2026 theme (IlluminAge base theme).
 
@@ -18,6 +18,7 @@ files are not touched.
 | `top`    | above the theme's global sidebar boxes (default) |
 | `bottom` | below the global boxes |
 | `last`   | the very last thing in the sidebar (below `bottom`) |
+| `below`  | not in the sidebar: full width under the content + sidebar row, before the footer (the photo album) |
 
 Several blocks on a page are printed in the order they appear in the page, within each position.
 
@@ -32,3 +33,14 @@ Best-in-Senior-Living badge (last). All "Schedule a Tour" buttons are gathered i
 * If the plugin is deactivated, WordPress shows the blocks' contents in the page body instead of the sidebar.
 * This overlaps with the theme's ACF Pro Custom Sidebar field. The two can be used together: this plugin's boxes
   print first or last, the ACF rows keep working as the theme intends.
+
+## Page flow (automatic, measured in the browser, desktop layout only)
+1. **Under a short sidebar:** content that would start below the bottom of the sidebar moves into a full-width block
+   under the content + sidebar row, so a short sidebar leaves no empty column. Nothing needs marking. A list that runs past the sidebar is split: the first items stay beside it and the rest continue full width (numbering carries on).
+2. **Side by side:** wherever no sidebar sits beside the text (that full-width block, a page without a sidebar, the
+   theme's Full template), a lone image directly above or below a text section is placed beside it (text then
+   image = image on the right; image then text = image on the left). Small screens stack as before.
+
+Disable with `add_filter( 'ftj_sidebar_bridge_flow_below', '__return_false' );` and
+`add_filter( 'ftj_sidebar_bridge_side_by_side', '__return_false' );`.
+

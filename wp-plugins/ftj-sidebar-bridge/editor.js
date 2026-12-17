@@ -19,7 +19,7 @@
 			return el( 'div', props,
 				el( InspectorControls, null, el( PanelBody, { title: 'Sidebar position' }, el( SelectControl, {
 					label: 'Where in the sidebar', value: props0.attributes.position,
-					options: [ { label: 'Top (above the green and tan boxes)', value: 'top' }, { label: 'Bottom (below them)', value: 'bottom' }, { label: 'Very last', value: 'last' } ],
+					options: [ { label: 'Top (above the green and tan boxes)', value: 'top' }, { label: 'Bottom (below them)', value: 'bottom' }, { label: 'Very last', value: 'last' }, { label: 'Not in the sidebar: full width below the page (photo album)', value: 'below' } ],
 					onChange: function ( v ) { props0.setAttributes( { position: v } ); } } ) ) ),
 				el( 'p', { style: { margin: '0 0 8px', fontSize: '12px', color: '#347d25', fontWeight: '600' } },
 					'Sidebar content (appears in the right-hand column on the page)' ),

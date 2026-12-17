@@ -101,6 +101,55 @@ def move_to_sidebar(markup: str) -> tuple[str, list]:
     return out, moved
 
 
+def ensure_badge(markup: str, image_urls: list, media_map: dict, alts_by_id: dict) -> tuple[str, bool]:
+    """If the page showed the award badge on the old site (config.SIDEBAR_LAST_IMAGES) and the model dropped it,
+    put it back as the last sidebar block. Returns (markup, added)."""
+    from html import escape
+    names = [_norm(i) for i in getattr(config, "SIDEBAR_LAST_IMAGES", ["best-in-senior-living"])]
+    for u in image_urls or []:
+        e = media_map.get(u)
+        if not (isinstance(e, dict) and e.get("id") and any(n in _norm(u) for n in names)):
+            continue
+        if f'wp-image-{e["id"]}' in markup or e["url"] in markup:
+            return markup, False
+        alt = escape(alts_by_id.get(str(e["id"]), "") or "Best in Senior Living award badge", quote=True)
+        block = (OPEN % "last" + f'\n<!-- wp:image {{"id":{e["id"]},"sizeSlug":"large","linkDestination":"none"}} -->\n'
+                 f'<figure class="wp-block-image size-large"><img src="{e["url"]}" alt="{alt}" class="wp-image-{e["id"]}"/></figure>\n'
+                 f'<!-- /wp:image -->\n' + CLOSE)
+        return markup.rstrip() + "\n\n" + block + "\n", True
+    return markup, False
+
+
+def link_badge(markup: str, links: list) -> tuple[str, str]:
+    """Wrap the award badge (the image in the last sidebar block) in its original link, taken from the page's link
+    inventory (a link around an image whose file name matches config.SIDEBAR_LAST_IMAGES). Returns (markup, href)."""
+    names = [_norm(i) for i in getattr(config, "SIDEBAR_LAST_IMAGES", ["best-in-senior-living"])]
+    link = next((l for l in links or [] if l.get("img_src") and any(n in _norm(l["img_src"]) for n in names)), None)
+    if not link:
+        return markup, ""
+    m = None
+    for m in re.finditer(r'<!-- wp:ftj/sidebar-content \{"position":"last"\} -->.*?<!-- /wp:ftj/sidebar-content -->', markup, re.S):
+        pass
+    if not m or "<a " in m.group(0):
+        return markup, ""
+    seg = re.sub(r"(<img\b[^>]*>)", lambda i: f'<a href="{link["abs"]}" target="_blank" rel="noopener">{i.group(1)}</a>', m.group(0), count=1)
+    return markup[:m.start()] + seg + markup[m.end():], link["abs"]
+
+
+def hero_first(markup: str) -> tuple[str, bool]:
+    """A page that opens with exactly one intro paragraph and then a single image (before any heading) gets the image
+    first: title, [AI question + answer added later], hero image, intro paragraph. Anything else is left alone."""
+    blocks = _top_level(markup)
+    body = [i for i, b in enumerate(blocks) if b["name"] != "ftj/sidebar-content"]
+    if len(body) < 2 or body[1] != body[0] + 1:                      # first two content blocks must be neighbours
+        return markup, False
+    p, im = blocks[body[0]], blocks[body[1]]
+    if p["name"] != "paragraph" or im["name"] != "image":
+        return markup, False
+    para, img = markup[p["start"]:p["end"]], markup[im["start"]:im["end"]]
+    return markup[:p["start"]] + img + "\n\n" + para + markup[im["end"]:], True
+
+
 # ── Buttons: no lone button at the top of the page; "Schedule a Tour" lives in the sidebar ───────────────────
 def _button_children(markup: str, b: dict) -> tuple[int, int, list]:
     """For a top-level wp:buttons block: (inner_start, inner_end, child blocks with offsets into `markup`)."""
@@ -126,6 +175,20 @@ def consolidate_buttons(markup: str) -> tuple[str, list]:
     drop_blocks: list[tuple[int, int]] = []                 # whole buttons blocks to delete (became empty)
     moved: list[str] = []
 
+    # A small "call to action" section (heading in config.SIDEBAR_CTA_HEADINGS, default "Pricing", then up to two short
+    # paragraphs, then a button group) is a lone button with a pointer sentence: the sentence and heading are dropped
+    # and the button(s) go to the sidebar.
+    cta_heads = [h.lower() for h in getattr(config, "SIDEBAR_CTA_HEADINGS", ["pricing"])]
+    cta: dict[int, list[int]] = {}                          # buttons block index -> heading/paragraph block indexes to delete
+    for i, b in enumerate(blocks):
+        if b["name"] == "heading" and _text(markup, b) in cta_heads:
+            j, paras = i + 1, []
+            while j < len(blocks) and blocks[j]["name"] == "paragraph" and len(_text(markup, blocks[j])) <= 250 and len(paras) < 2:
+                paras.append(j)
+                j += 1
+            if j < len(blocks) and blocks[j]["name"] == "buttons":
+                cta[j] = [i] + paras
+
     first_content = next((i for i, b in enumerate(blocks) if b["name"] != "ftj/sidebar-content"), None)
     for i, b in enumerate(blocks):
         if b["name"] != "buttons":
@@ -133,7 +196,11 @@ def consolidate_buttons(markup: str) -> tuple[str, list]:
         _, _, kids = _button_children(markup, b)
         kids = [k for k in kids if k["name"] == "button"]
         lone_top = (i == first_content and len(kids) == 1)
-        picked = [k for k in kids if lone_top or any(t in _text(markup, k) for t in texts)]
+        picked = [k for k in kids if lone_top or i in cta or any(t in _text(markup, k) for t in texts)]
+        if i in cta and picked:
+            for n in cta[i]:
+                drop_blocks.append((blocks[n]["start"], blocks[n]["end"]))
+            moved.append("CTA section dropped: " + _text(markup, blocks[cta[i][0]]))
         for k in picked:
             taken.append((k["start"], k["end"], markup[k["start"]:k["end"]]))
         if picked and len(picked) == len(kids):

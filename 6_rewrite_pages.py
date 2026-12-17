@@ -96,6 +96,9 @@ BLOCK REFERENCE
 {theme_vocab.prompt_block()}
 
 RULES
+- LINKS: the source text marks every hyperlink as [link text](address). Keep every one as <a href="address">link text</a> \
+in the same sentence or list item, using the address EXACTLY as given. Never invent a link or change an address. \
+A "[image link: ...]" marker is a link wrapped around an image: do not print the marker, but link that image to the address.
 - Do NOT include the page title as H1 — the theme renders that from the post title
 - Do NOT include navigation, header, or footer content
 - DO preserve all factual details exactly: addresses, phone numbers, room counts, pricing, staff names
@@ -138,10 +141,10 @@ def path_depth(url: str) -> int:
 # fetch_page_html → imported from rewrite_utils
 
 
-def extract_content_from_html(html: str) -> dict:
-    """Strip chrome, return body text, headings (as string), and content image URLs.
-    Pages need headings as a string and image extraction — delegates to shared util."""
-    return _extract_content(html, headings_as_str=True)
+def extract_content_from_html(html: str, page_url: str = "") -> dict:
+    """Strip chrome, return body text (links kept inline as [text](href)), headings (as string), content image URLs
+    and the page's link inventory. Delegates to the shared util."""
+    return _extract_content(html, headings_as_str=True, keep_links=True, page_url=page_url)
 
 
 def get_or_create_parent(slug: str, title: str, grandparent_id: int = 0) -> int:
@@ -467,8 +470,9 @@ def main():
         if not page.get("body_text"):
             live_html = fetch_page_html(url)
             if live_html:
-                extracted = extract_content_from_html(live_html)
+                extracted = extract_content_from_html(live_html, url)
                 page["body_text"] = extracted["body_text"]
+                page["links"]     = extracted.get("links", [])
                 page["headings"]  = extracted["headings"]
                 if not page.get("image_urls"):
                     page["image_urls"] = extracted.get("image_urls", [])
@@ -483,6 +487,16 @@ def main():
         # Hand-made money edits (data/06e_money_edits.json): swap the chosen sentences before the model sees them
         if money_edits:
             page["body_text"], n_applied, n_missed = apply_edits(url, page.get("body_text", ""), money_edits)
+            if n_missed:                          # the sentence may span a [link](href) in the source text: retry link-aware
+                import link_tools
+                from money_edits import flex as _flex, norm as _mnorm
+                for it in money_edits.get(_mnorm(url), []):
+                    if it.get("original", "")[:80] in n_missed:
+                        page["body_text"], ok_ = link_tools.apply_edit_through_links(
+                            page["body_text"], it["original"], it.get("replacement", ""), _flex)
+                        if ok_:
+                            n_applied += 1
+                            n_missed.remove(it["original"][:80])
             if n_applied or n_missed:
                 log.info(f"  Money edits: {n_applied} applied, {len(n_missed)} not found in the source text")
             for m in n_missed:
@@ -524,13 +538,56 @@ def main():
         if sb_moved:
             log.info(f"  Moved to sidebar: {', '.join(sb_moved)}")
 
+        rewritten, hero_swapped = sidebar_layout.hero_first(rewritten)
+        if hero_swapped:
+            log.info("  Opening picture moved above the intro paragraph (hero first)")
+
+        from rewrite_utils import _alt_by_id
+        rewritten, badge_added = sidebar_layout.ensure_badge(rewritten, page.get("image_urls", []), media_map, _alt_by_id())
+        if badge_added:
+            log.info("  Award badge was missing from the model's output: put back as the last sidebar block")
+
         if gallery_html:
             rewritten = insert_gallery(rewritten, gallery_html)
 
         if money_edits:                       # [[FTJ_BUTTON|...]] tokens -> real button blocks
             rewritten = expand_buttons(rewritten)
+            rewritten, btn_moved2 = sidebar_layout.consolidate_buttons(rewritten)   # the pricing buttons only exist now
+            if btn_moved2:
+                log.info(f"  Buttons moved to sidebar (after money edits): {', '.join(btn_moved2)}")
             if leftover_tokens(rewritten):
                 log.warning("    a pricing-button token was left unexpanded - check the page")
+
+        page_links = page.get("links")
+        if page_links is None:                       # body text came from the decisions file, not a live fetch
+            import link_tools
+            from bs4 import BeautifulSoup
+            lh = fetch_page_html(url)
+            page_links = link_tools.page_links(BeautifulSoup(lh, "lxml"), url) if lh else []
+        rewritten, badge_linked = sidebar_layout.link_badge(rewritten, page_links)
+        if badge_linked:
+            log.info(f"  Award badge linked to {badge_linked}")
+        import link_tools as _lt
+        link_check = _lt.check(page_links, rewritten, url)
+        if link_check["missing"] and getattr(config, "LINK_REPAIR", True):
+            fixed = _lt.repair_missing(rewritten, link_check["missing"])
+            if fixed != rewritten:
+                rewritten = fixed
+                log.info(f"  Links the model left out were added back as a 'Related links' list ({len(link_check['missing'])})")
+                link_check["repaired"] = [l["abs"] for l in link_check["missing"] if l.get("text")]
+        log.info(f"  Links: {link_check['source']} in the source, {link_check['output']} in the output, "
+                 f"{len(link_check['missing'])} missing, {len(link_check['extra'])} not in the source")
+        for l in link_check["missing"]:
+            log.warning(f"    MISSING link: [{l['kind']}] {l['text'][:50]!r} -> {l['abs'][:90]}")
+        for h in link_check["extra"]:
+            log.info(f"    link not in the source (money-edit button, or the model added it): {h[:90]}")
+
+        from rewrite_utils import swap_alpha_images
+        rewritten, swapped, unresolved = swap_alpha_images(rewritten, media_map)
+        if swapped:
+            log.info(f"  Resized/thumbnail image URLs resolved to uploads: {len(swapped)}")
+        for u in unresolved:
+            log.warning(f"    image still on alpha.local (not in the media library): {u}")
 
         new_slug = suggested_slug or fallback_slug
         if page.get("target_path"):          # a set target path pins the slug: its last segment
@@ -561,6 +618,7 @@ def main():
             "word_count_out":    len(rewritten.split()),
             "ai_slug":           suggested_slug,
             "lint":              [f"{sev}:{code}" for sev, code, _ in lint_issues],
+            "link_check":        link_check,
         }
 
         saved_path = save_result(result)

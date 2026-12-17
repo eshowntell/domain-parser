@@ -317,15 +317,37 @@ def _resolve(path):
     return p if p.is_absolute() else Path(config.BASE_DIR) / p
 
 
+def _discovery_pages():
+    """{uploads-path: [pages it appears on]} from the live-site discovery file (empty if missing)."""
+    from urllib.parse import urlparse
+    path = os.path.join(config.DATA_DIR, "06_media_discovery.json")
+    idx = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for page, info in json.load(f).items():
+                for it in info.get("images", []):
+                    idx.setdefault(urlparse(it["url"]).path, set()).add(page)
+    return idx
+
+
 def _iter_direct(download_dir):
-    """Direct mode (no Phoso): rebuild Map 1 from the download tree, cull tiny images, collapse exact duplicates.
-    Yields (path, 'unsorted', manifest_entry, also_urls). Culled/duplicate info goes to data/06_media_culled.json."""
+    """Direct mode (no Phoso): rebuild Map 1 from the download tree, collapse exact duplicates.
+    Images smaller than MEDIA_MIN_PX go to the cull bin (config.MEDIA_CULL_DIR) with a log of where they came from
+    (data/06_media_culled.json: og_url, size, pages, duplicate URLs). They are NOT uploaded unless
+    config.MEDIA_UPLOAD_CULLED is True. Duplicate detection runs on culled images too.
+    Yields (path, 'unsorted', manifest_entry, also_urls)."""
+    from urllib.parse import urlparse
+    import shutil
     from PIL import Image
     cmd_og_manifest(download_dir)
     with open(config.MEDIA_OG_MANIFEST, encoding="utf-8") as f:
         entries = json.load(f)
-    seen, culled, out = {}, [], []
+    pages_idx = _discovery_pages()
+    seen, seen_small, culled, out = {}, {}, [], []
     min_px = getattr(config, "MEDIA_MIN_PX", 64)
+    upload_culled = getattr(config, "MEDIA_UPLOAD_CULLED", False)
+    keep_small = {n.lower() for n in getattr(config, "MEDIA_KEEP_SMALL", [])}
+    bin_dir = Path(getattr(config, "MEDIA_CULL_DIR", os.path.join(config.BASE_DIR, "media_cull_bin")))
     for e in entries:
         path = Path(e["local_path"])
         try:
@@ -334,20 +356,36 @@ def _iter_direct(download_dir):
         except Exception as ex:
             culled.append({"og_url": e["og_url"], "reason": f"unreadable: {ex}"})
             continue
-        if min(w, h) < min_px:
-            culled.append({"og_url": e["og_url"], "reason": f"too small ({w}x{h})"})
-            continue
+        small = min(w, h) < min_px and e["og_name"].lower() not in keep_small
         key = e.get("sha256") or e.get("phash") or e["og_url"]
-        if key in seen:                       # same pixels under another URL: one upload, both URLs mapped to it
-            seen[key]["also"].append(e["og_url"])
+        table = seen_small if small else seen
+        if key in table:                      # same pixels under another URL: one upload, both URLs mapped to it
+            table[key]["also"].append(e["og_url"])
+            if small:
+                table[key]["log"]["duplicate_urls"].append(e["og_url"])
             continue
         rec = {"path": path, "entry": e, "also": []}
-        seen[key] = rec
+        table[key] = rec
+        if small:
+            pages = sorted(pages_idx.get(urlparse(e["og_url"]).path, []))
+            dest = bin_dir / e["og_library_path"]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.exists():
+                shutil.copy2(path, dest)
+            rec["log"] = {"og_url": e["og_url"], "reason": f"too small ({w}x{h})", "size": [w, h],
+                          "pages": pages, "bin_path": _portable(dest), "duplicate_urls": [],
+                          "uploaded": upload_culled}
+            culled.append(rec["log"])
+            if not upload_culled:
+                continue
         out.append(rec)
     with open(os.path.join(config.DATA_DIR, "06_media_culled.json"), "w", encoding="utf-8") as f:
         json.dump(culled, f, indent=2)
     dups = sum(len(r["also"]) for r in out)
-    log.info(f"  Direct mode: {len(out)} unique images, {dups} duplicate URLs collapsed, {len(culled)} culled")
+    n_small = sum(1 for c in culled if "size" in c)
+    log.info(f"  Direct mode: {len(out)} unique images, {dups} duplicate URLs collapsed, "
+             f"{n_small} small in cull bin ({'UPLOADING them' if upload_culled else 'not uploaded'}), "
+             f"{len(culled) - n_small} unreadable")
     for r in out:
         yield r["path"], "unsorted", r["entry"], r["also"]
 
@@ -652,7 +690,7 @@ def main():
     mode.add_argument("--upload",      action="store_true", help="Upload renamed media to the new site")
     ap.add_argument("--download-dir", default=None, help="(og-manifest) download tree root")
     ap.add_argument("--phoso-dir",    default=config.PHOSO_OUTPUT_DIR, help="Phoso output folder")
-    ap.add_argument("--direct",       action="store_true", help="(reconcile) no Phoso: use the --download-dir tree itself (dedupe + cull small)")
+    ap.add_argument("--direct",       action="store_true", help="(reconcile) no Phoso: use the --download-dir tree itself (dedupe; small images go to the cull bin, not uploaded unless MEDIA_UPLOAD_CULLED)")
     ap.add_argument("--test",         action="store_true", help="(reconcile) skip og-join; preview naming only")
     ap.add_argument("--post",         action="store_true", help="(upload) actually POST (default dry-run)")
     args = ap.parse_args()

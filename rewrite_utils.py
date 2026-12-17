@@ -181,7 +181,7 @@ _CHROME_SELECTORS = [
 ]
 
 
-def extract_content_from_html(html: str, *, headings_as_str: bool = False) -> dict:
+def extract_content_from_html(html: str, *, headings_as_str: bool = False, keep_links: bool = False, page_url: str = "") -> dict:
     """Strip WP theme chrome and return body text + headings.
 
     Args:
@@ -237,6 +237,10 @@ def extract_content_from_html(html: str, *, headings_as_str: bool = False) -> di
         # Blog / combine format: list of dicts
         result["headings"] = raw_headings
 
+    if keep_links:                       # links stay in the text as [text](absolute-href) so the rewrite can place them
+        import link_tools
+        result["links"] = link_tools.page_links(soup, page_url)
+        link_tools.inline_links(soup, page_url)
     body = re.sub(r"\s{2,}", " ", soup.get_text(separator=" ", strip=True)).strip()
     result["body_text"] = body
     return result
@@ -371,13 +375,38 @@ def gallery_block(og_urls: list[str], media_map: dict, columns: int = 3) -> tupl
 
 
 def insert_gallery(content: str, gallery_html: str, heading: str = "Photo gallery") -> str:
-    """Put the gallery (under its own H2) in the body, before any bottom-of-sidebar block, else at the end."""
-    block = (f'\n<!-- wp:heading {{"level":2}} -->\n<h2 class="wp-block-heading">{heading}</h2>\n<!-- /wp:heading -->\n\n'
-             f'{gallery_html}\n')
-    m = re.search(r'<!-- wp:ftj/sidebar-content \{"position":"bottom"\} -->', content)
-    if m:
-        return content[:m.start()] + block + "\n" + content[m.start():]
-    return content.rstrip() + "\n" + block
+    """Put the gallery (under its own H2) full width below the content + sidebar: a sidebar-content block with
+    position "below" (ftj-sidebar-bridge prints it before the footer)."""
+    return (content.rstrip() + '\n\n<!-- wp:ftj/sidebar-content {"position":"below"} -->\n'
+            f'<!-- wp:heading {{"level":2}} -->\n<h2 class="wp-block-heading">{heading}</h2>\n<!-- /wp:heading -->\n\n'
+            f'{gallery_html}\n<!-- /wp:ftj/sidebar-content -->\n')
+
+
+def swap_alpha_images(markup: str, media_map: dict) -> tuple[str, list, list]:
+    """Point <img src="http://alpha.local/..."> at the uploaded copy. Resized variants and thumbnail-script URLs are
+    resolved to their original (drop ?query, -WxH suffix, /thumbs/thumbs_ prefix). Returns (markup, swapped, unresolved)."""
+    swapped, unresolved = [], []
+    def look(u):
+        cands = [u, u.split("?")[0]]
+        base = u.split("?")[0]
+        cands.append(re.sub(r"-\d+x\d+(\.\w+)$", r"\1", base))
+        cands.append(base.replace("/thumbs/thumbs_", "/"))
+        for c in cands:
+            e = media_map.get(c)
+            if isinstance(e, dict) and e.get("url"):
+                return e
+        return None
+    def sub(m):
+        u = m.group(2)
+        if "alpha.local" not in u:
+            return m.group(0)
+        e = look(u)
+        if e:
+            swapped.append(u)
+            return m.group(1) + e["url"] + m.group(3)
+        unresolved.append(u)
+        return m.group(0)
+    return re.sub(r'(<img\b[^>]*?\bsrc=")([^"]+)(")', sub, markup), swapped, unresolved
 
 
 # ══════════════════════════════════════════════════════════════════════════════

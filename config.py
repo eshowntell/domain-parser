@@ -229,7 +229,10 @@ MEDIA_ALT_MODE = "qwen_db"
 MEDIA_ALT_DB   = os.path.join(DATA_DIR, "06_media_alt_db.json")
 # Downloaded originals live ON THE PROJECT DRIVE (not ~/Downloads) so the whole media database moves between machines.
 MEDIA_DOWNLOAD_DIR = os.path.join(BASE_DIR, "media_downloads")
-MEDIA_MIN_PX = 64     # direct reconcile culls images smaller than this on either side (icons, spacers)
+MEDIA_MIN_PX = 64     # direct reconcile bins images smaller than this on either side (icons, spacers, badges)
+MEDIA_CULL_DIR = os.path.join(BASE_DIR, "media_cull_bin")   # small images are copied here, logged in data/06_media_culled.json
+MEDIA_KEEP_SMALL = ["leadingage-logo.jpg", "equalopp.png"]   # never culled for size (footer badges); matched on file name
+MEDIA_UPLOAD_CULLED = False   # True = also upload the cull-bin images (e.g. footer badges) with the rest
 MEDIA_NAME_CAP = 0.25
 # Pass the old site's short label (e.g. "Dining Room") to the alt-text writer as a hint for the kind of room.
 MEDIA_USE_STAFF_LABEL = True
@@ -263,6 +266,8 @@ SIDEBAR_LAST_IMAGES = ["best-in-senior-living"]
 # Buttons with this text always go to the sidebar (joining its other buttons, or at the top of it if it has none).
 # A lone button that opens a page is moved there too. See sidebar_layout.consolidate_buttons.
 SIDEBAR_BUTTON_TEXTS = ["schedule a tour"]
+LINK_REPAIR = True   # links the rewrite dropped are added back as a "Related links" list (and logged); False = log only
+SIDEBAR_CTA_HEADINGS = ["pricing"]   # a "Pricing" heading + short sentence + button: drop heading/sentence, button goes to the sidebar
 
 # Does the WordPress theme render the page TITLE as an <h1>? (Almost all do.) Used only by the
 # double-H1 check in ai_enhance_pages.py / upload_pages.py: ai_enhance adds its own H1 question to the
