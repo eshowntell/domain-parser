@@ -51,9 +51,10 @@ def og_url(url):
     return config.SITE_URL.rstrip("/") + urlparse(url).path
 
 
-def do_discover(pages, delay):
+def do_discover(pages, delay, rescan_empty=False):
     disc = load(DISCOVERY, {})
-    todo = [p for p in pages if p["url"] not in disc]
+    # rescan_empty: redo pages cached with no images or an error (older scans could cache a rate-limit page as "no images")
+    todo = [p for p in pages if p["url"] not in disc or (rescan_empty and (not disc[p["url"]].get("images") or disc[p["url"]].get("error")))]
     log.info(f"Discover: {len(pages)} pages, {len(pages) - len(todo)} cached, {len(todo)} to scan")
     for i, pg in enumerate(todo, 1):
         live = LIVE + urlparse(pg["url"]).path
@@ -129,6 +130,7 @@ def do_download(pages_by_url, delay):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--discover", action="store_true")
+    ap.add_argument("--rescan-empty", action="store_true", help="(discover) redo pages cached with 0 images or an error")
     ap.add_argument("--download", action="store_true")
     ap.add_argument("--types", nargs="*", default=["page", "post", "bold-timeline"])
     ap.add_argument("--limit", type=int, default=0)
@@ -138,7 +140,7 @@ def main():
     if a.limit:
         pages = pages[:a.limit]
     if a.discover:
-        do_discover(pages, a.delay)
+        do_discover(pages, a.delay, a.rescan_empty)
     if a.download:
         do_download({p["url"]: p for p in pages}, a.delay)
 

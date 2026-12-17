@@ -45,7 +45,7 @@ from utils import setup_logging
 from rewrite_utils import (
     active_llm, active_model_label,
     call_anthropic, fetch_page_html, validate_content,
-    format_image_lines, core_block_reference, extended_block_reference,
+    format_image_lines, page_discovered_images, gallery_block, insert_gallery, core_block_reference, extended_block_reference,
     extract_content_from_html as _extract_content,
 )
 
@@ -284,6 +284,10 @@ def build_prompt(page: dict, media_map: dict) -> str:
         lines.append("\nIMAGE URLS — include as wp:image blocks:")
         lines.extend(format_image_lines(image_urls, media_map, limit=10))
 
+    if page.get("gallery_note"):
+        lines.append(f"\nPHOTO GALLERY: {page['gallery_note']} photos are added to this page automatically "
+                     "as a gallery block. Do NOT write image blocks for them or add a gallery heading.")
+
     video_urls = page.get("video_urls", [])
     if video_urls:
         lines.append("\nVIDEO / EMBED URLS:")
@@ -489,6 +493,16 @@ def main():
         if rb_key:
             log.info(f"  Roobrik widget: {rb_key}")
 
+        # Images the extract missed (and the whole photo album) come from the media discovery database
+        disc_content, disc_gallery = page_discovered_images(url)
+        for u in disc_content:
+            if u not in page.get("image_urls", []):
+                page.setdefault("image_urls", []).append(u)
+        gallery_html, n_gallery = gallery_block(disc_gallery, media_map)
+        if n_gallery:
+            page["gallery_note"] = n_gallery
+            log.info(f"  Photo gallery: {n_gallery} photos (inserted as one gallery block)")
+
         prompt    = build_prompt(page, media_map)
         rewritten, suggested_slug = call_anthropic(system_prompt, prompt)
 
@@ -509,6 +523,9 @@ def main():
         rewritten, sb_moved = sidebar_layout.move_to_sidebar(rewritten)
         if sb_moved:
             log.info(f"  Moved to sidebar: {', '.join(sb_moved)}")
+
+        if gallery_html:
+            rewritten = insert_gallery(rewritten, gallery_html)
 
         if money_edits:                       # [[FTJ_BUTTON|...]] tokens -> real button blocks
             rewritten = expand_buttons(rewritten)

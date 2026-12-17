@@ -307,6 +307,80 @@ def format_image_lines(image_urls: list[str], media_map: dict,
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  PAGE MEDIA FROM THE DISCOVERY DATABASE  (content images + photo galleries)
+#
+#  The extract only sees a page's inline images, so albums (NextGen etc.) never reached
+#  the rewrite. data/06_media_discovery.json (6b_media_all.py) lists every image per page;
+#  the gallery photos are turned into ONE wp:gallery block here, in code, so the model
+#  is not asked to write 40+ image blocks.
+# ══════════════════════════════════════════════════════════════════════════════
+
+_disc_cache: dict = {}
+_alt_by_id_cache: dict = {}
+
+
+def _og_url(url: str) -> str:
+    return config.SITE_URL.rstrip("/") + urlparse(url).path
+
+
+def page_discovered_images(page_url: str) -> tuple[list[str], list[str]]:
+    """(content_og_urls, gallery_og_urls) for a page, as keys of the media map. Empty if not discovered."""
+    import json, os
+    if "d" not in _disc_cache:
+        path = os.path.join(config.DATA_DIR, "06_media_discovery.json")
+        _disc_cache["d"] = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+    rec = _disc_cache["d"].get(page_url) or {}
+    content, gallery = [], []
+    for x in rec.get("images", []):
+        (gallery if x.get("kind") == "gallery" else content).append(_og_url(x["url"]))
+    return content, gallery
+
+
+def _alt_by_id() -> dict:
+    import json, os
+    if not _alt_by_id_cache:
+        _alt_by_id_cache["_"] = 1
+        if os.path.exists(config.MEDIA_RENAME_MAP):
+            for r in json.load(open(config.MEDIA_RENAME_MAP, encoding="utf-8")):
+                if r.get("wp_id"):
+                    _alt_by_id_cache[str(r["wp_id"])] = r.get("alt_text", "")
+    return _alt_by_id_cache
+
+
+def gallery_block(og_urls: list[str], media_map: dict, columns: int = 3) -> tuple[str, int]:
+    """One wp:gallery block (nested wp:image blocks, click-to-enlarge) from media-map keys.
+    Photos not in the map and duplicates (same upload) are skipped. Returns (html, photo_count)."""
+    from html import escape
+    alts, seen, items = _alt_by_id(), set(), []
+    for u in og_urls:
+        e = media_map.get(u)
+        if not isinstance(e, dict) or not e.get("id") or str(e["id"]) in seen:
+            continue
+        seen.add(str(e["id"]))
+        items.append((str(e["id"]), e["url"], escape(alts.get(str(e["id"]), ""), quote=True)))
+    if not items:
+        return "", 0
+    out = [f'<!-- wp:gallery {{"linkTo":"media","columns":{columns}}} -->',
+           f'<figure class="wp-block-gallery has-nested-images columns-{columns} is-cropped">']
+    for i, url, alt in items:
+        out.append(f'<!-- wp:image {{"id":{i},"sizeSlug":"large","linkDestination":"media"}} -->\n'
+                   f'<figure class="wp-block-image size-large"><a href="{url}"><img src="{url}" alt="{alt}" class="wp-image-{i}"/></a></figure>\n'
+                   f'<!-- /wp:image -->')
+    out.append("</figure>\n<!-- /wp:gallery -->")
+    return "\n".join(out), len(items)
+
+
+def insert_gallery(content: str, gallery_html: str, heading: str = "Photo gallery") -> str:
+    """Put the gallery (under its own H2) in the body, before any bottom-of-sidebar block, else at the end."""
+    block = (f'\n<!-- wp:heading {{"level":2}} -->\n<h2 class="wp-block-heading">{heading}</h2>\n<!-- /wp:heading -->\n\n'
+             f'{gallery_html}\n')
+    m = re.search(r'<!-- wp:ftj/sidebar-content \{"position":"bottom"\} -->', content)
+    if m:
+        return content[:m.start()] + block + "\n" + content[m.start():]
+    return content.rstrip() + "\n" + block
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  CONTENT VALIDATION
 # ══════════════════════════════════════════════════════════════════════════════
 

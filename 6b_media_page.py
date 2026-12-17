@@ -25,6 +25,7 @@ import importlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -47,7 +48,18 @@ def clean(u: str) -> str:
 
 def discover(page_url: str) -> tuple[list[dict], list[dict]]:
     """Returns (content_images, gallery_images): dicts {url, alt}."""
-    html = requests.get(page_url, timeout=30, headers=UA).text
+    html = None
+    for attempt in range(6):                      # a 429 / 5xx page must not be read as "this page has no images"
+        r = requests.get(page_url, timeout=30, headers=UA)
+        if r.status_code == 200:
+            html = r.text
+            break
+        if r.status_code in (429, 500, 502, 503, 504):
+            time.sleep(min(60, 5 * 2 ** attempt))
+            continue
+        r.raise_for_status()
+    if html is None:
+        raise RuntimeError(f"HTTP {r.status_code} after retries")
     soup = BeautifulSoup(html, "html.parser")
     art = soup.find("article") or soup.find("main") or soup
     content, gallery, seen = [], [], set()

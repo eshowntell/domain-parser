@@ -75,3 +75,9 @@ captioner, upload as drafts, link scan, redirects, schema and meta. Then the age
 - Where should the Subscribe and Contact Us sidebar buttons really point? (set to `/contact/sign-up-for-updates/` and `/contact/request-info/`; check on the live site)
 - Should the Roobrik survey stay on every page that has it (23 pages), or only on selected ones?
 - Local model (Ollama) versus DeepSeek for the alt-text and rewrite steps?
+
+## ACF Pro (added 2026-12-16)
+- 2026-12-17: activate ACF Pro on ftj2027.local with the work licence key, to check the theme's Pro-only fields and blocks (Sidebar Options repeater,
+  Hero Option, Global Options, acf/* blocks). Our `ftj-sidebar-bridge` plugin can stay active alongside it for now.
+- **Before transferring the localhost site to the live site repo: remove the borrowed Pro licence/activation and activate our own.** Do not carry the work key over.
+- Open: build a "below content" position in the sidebar bridge for the full-width album, or use a native ACF block once Pro is in.

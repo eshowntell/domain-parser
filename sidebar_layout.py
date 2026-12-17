@@ -55,10 +55,15 @@ def _as_h4(block: str) -> str:
     return block
 
 
+def _norm(t: str) -> str:
+    return re.sub(r"[-_\s]+", " ", t.lower())
+
+
 def move_to_sidebar(markup: str) -> tuple[str, list]:
     """Returns (markup, [what moved])."""
     heads = [h.lower() for h in getattr(config, "SIDEBAR_HEADINGS", ["additional resources"])]
-    imgs = [i.lower() for i in getattr(config, "SIDEBAR_LAST_IMAGES", ["best-in-senior-living"])]
+    # matched on the file name OR the alt text: uploads are renamed, so the old file name is gone, but the alt keeps the words
+    imgs = [_norm(i) for i in getattr(config, "SIDEBAR_LAST_IMAGES", ["best-in-senior-living"])]
     blocks = _top_level(markup)
     take: dict[int, str] = {}          # block index -> position
     moved: list = []
@@ -73,7 +78,7 @@ def move_to_sidebar(markup: str) -> tuple[str, list]:
                 take[j] = "bottom"
                 j += 1
             moved.append(_text(markup, b))
-        elif any(s in markup[b["start"]:b["end"]].lower() for s in imgs) and b["name"] in ("image", "paragraph", "group"):
+        elif any(s in _norm(markup[b["start"]:b["end"]]) for s in imgs) and b["name"] in ("image", "paragraph", "group"):
             take[i] = "last"
             moved.append("image: " + imgs[0])
     if not take:
