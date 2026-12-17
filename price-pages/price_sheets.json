@@ -1,0 +1,472 @@
+[
+ {
+  "slug": "ftj-2027",
+  "path": "/pricing/ftj-2027",
+  "title": "What is the pricing for the Franke Tobey Jones Independent Living building?",
+  "pdf": "ftj 2027 price sheet.pdf",
+  "hero_image_id": 290,
+  "blocks": [
+   {
+    "h": 2,
+    "text": "2027 Prices — Independent Living"
+   },
+   {
+    "h": 3,
+    "text": "Tobey Jones Building"
+   },
+   {
+    "media_text": true,
+    "blocks": [
+     {
+      "table": {
+       "head": [
+        "",
+        "Prices Start At",
+        "Sq. Ft. Starts At"
+       ],
+       "rows": [
+        [
+         "Studio",
+         "$5,200/month",
+         "390 sq. ft."
+        ],
+        [
+         "One Bedroom",
+         "$5,100/month",
+         "375 sq. ft."
+        ],
+        [
+         "Two Bedroom",
+         "$8,700/month",
+         "840 sq. ft."
+        ],
+        [
+         "Second Person",
+         "$1,250/month",
+         ""
+        ],
+        [
+         "Community Fee",
+         "$5,000 per person one-time community fee",
+         ""
+        ],
+        [
+         "**_No Entrance Fee_**",
+         "",
+         ""
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "p": "The Tobey Jones Building offers apartment living in a comfortable, secure and convenient atmosphere. Residents receive three chef-prepared meals daily in a well-appointed dining room with waited service, twice monthly housekeeping and transportation if needed. This historic building was built in 1924 and has been beautifully updated and restored with spacious one and two bedroom apartments, some featuring gorgeous mountain and Puget Sound views. This is truly carefree retirement living."
+   }
+  ]
+ },
+ {
+  "slug": "lillian-pratt-2027",
+  "path": "/pricing/lillian-pratt-2027",
+  "title": "How much is Assisted Living housing at Franke Tobey Jones?",
+  "pdf": "lillian pratt 2027 price sheet.pdf",
+  "hero_image_id": 86,
+  "blocks": [
+   {
+    "h": 3,
+    "text": "Lillian Pratt Building"
+   },
+   {
+    "media_text": true,
+    "blocks": [
+     {
+      "p": "Residents retire in style and comfort in the totally “refreshed” Lillian Pratt building. Lovely studios, one and two bedroom apartments, ranging in size from 270 to 807 square feet, are available with access to care and an emergency call system. Meals, housekeeping and transportation are also included. All enjoy an extensive and engaging activity schedule centrally located in the building for easy access, complete with cultural, educational and social programming."
+     }
+    ]
+   },
+   {
+    "gallery": [
+     84,
+     57,
+     77,
+     51
+    ]
+   },
+   {
+    "p": "**Prices start out with monthly rent plus Level of Care fee (no entrance fee):**"
+   },
+   {
+    "table": {
+     "head": [
+      "",
+      "Monthly Rent Price Range"
+     ],
+     "rows": [
+      [
+       "Studio",
+       "$5,300—$7,300/month"
+      ],
+      [
+       "One Bedroom",
+       "$8,000—$11,600/month"
+      ],
+      [
+       "Second Person",
+       "$1,100/month"
+      ],
+      [
+       "Community Fee",
+       "$5,000 per person - one time"
+      ]
+     ]
+    }
+   },
+   {
+    "p": "These fees include room and board, 24-hour access to nursing services and personal care aides, all activity programming and social services as needed. If FTJ does your laundry, monthly laundry charges are based on weight."
+   },
+   {
+    "h": 4,
+    "text": "Assisted Living Level of Care Fee"
+   },
+   {
+    "table": {
+     "head": [
+      "Level",
+      "Points",
+      "Monthly Fee"
+     ],
+     "rows": [
+      [
+       "1",
+       "0-4",
+       "$640"
+      ],
+      [
+       "2",
+       "5-14",
+       "$1,540"
+      ],
+      [
+       "3",
+       "15-29",
+       "$2,720"
+      ],
+      [
+       "4",
+       "30-45",
+       "$3,890"
+      ],
+      [
+       "5",
+       "46-75",
+       "$4,990"
+      ]
+     ]
+    }
+   },
+   {
+    "p": "76 points or above prompts discussion of resident’s needs and further options (skilled nursing)."
+   },
+   {
+    "box": [
+     {
+      "p": "See “Assisted Living Level of Care Assessment Tool” for more information.",
+      "center": true
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "slug": "duplexes-2027",
+  "path": "/pricing/duplexes-2027",
+  "title": "How much are the Duplexes at Franke Tobey Jones?",
+  "pdf": "duplexes 2027 price sheet.pdf",
+  "hero_image_id": 148,
+  "blocks": [
+   {
+    "h": 3,
+    "text": "Duplex Cottages"
+   },
+   {
+    "media_text": true,
+    "blocks": [
+     {
+      "table": {
+       "head": null,
+       "rows": [
+        [
+         "Monthly Fee:",
+         "$6,200"
+        ],
+        [
+         "Square Footage:",
+         "1,340 plus a 375 sq. ft. garage"
+        ],
+        [
+         "Entrance Fee:",
+         "$400,000"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "p": "Enjoy a spacious, single-level home in a lovely, manicured neighborhood with all the conveniences and security of being in a well-planned retirement community. Our beautifully designed duplex cottages have two bedrooms, two bathrooms, kitchen and fireplace with a well-appointed layout. Each duplex cottage provides maintenance-free living, and all the amenities that active seniors are looking for in retirement living."
+   },
+   {
+    "hr": true
+   },
+   {
+    "h": 4,
+    "text": "Entrance Fees: (Duplexes, Bristol View and Garden Apartments)"
+   },
+   {
+    "p": "The entrance fee is due upon occupancy. If the apartment is occupied less than five years, a prorated percentage of the entrance fee will be refunded to you. The entrance fee allows you to use your assets to secure a manageable monthly expense for your residency in the apartment."
+   },
+   {
+    "cols": [
+     [
+      {
+       "h": 4,
+       "text": "Community Fee:"
+      },
+      {
+       "p": "Community fee is $5,000 and applies to the Tobey Jones Building and Assisted Living."
+      },
+      {
+       "h": 4,
+       "text": "Pet Fee:"
+      },
+      {
+       "p": "$1,000 non-refundable pet deposit will be collected upon move-in and appropriate rules will apply."
+      }
+     ],
+     [
+      {
+       "h": 4,
+       "text": "Priority Wait List Fee:"
+      },
+      {
+       "p": "To join our Priority Wait List, we welcome you to submit a completed application and fee of $1,000 per person for independent living only. The care areas do not have an application fee."
+      }
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "slug": "memory-care-2027",
+  "path": "/pricing/memory-care-2027",
+  "title": "How much is a room with Memory Care support at Franke Tobey Jones?",
+  "pdf": "How much is a room with Memory Care support at Franke Tobey Jones.pdf",
+  "hero_image_id": 145,
+  "blocks": [
+   {
+    "h": 2,
+    "text": "2027 Prices — Care Center"
+   },
+   {
+    "h": 3,
+    "text": "Memory Care"
+   },
+   {
+    "media_text": true,
+    "blocks": [
+     {
+      "p": "Our private pay memory care provides 41 private suites with en-suite bathroom, and 8 private suites, each suite with a shared bathroom. This is a specialized community with 24-hour/day guided care for seniors with Alzheimer’s Disease and dementia. Our goals are: to provide a sense of security and belonging through reassuring staff in a place that feels like home, and to add quality of life through a daily routine of building conversation, social interaction, bonding and a sense of belonging."
+     }
+    ]
+   },
+   {
+    "cols": [
+     [
+      {
+       "p": "**Private suite with shared bath starting at $7,100 per month**"
+      },
+      {
+       "p": "**Private suite with private bath starting at $8,300 per month**"
+      }
+     ],
+     [
+      {
+       "box": [
+        {
+         "p": "**Memory Care Level of Care Services:**",
+         "center": true
+        },
+        {
+         "p": "Level 1  $3,170/month\nLevel 2  $4,480/month\nLevel 3  $6,240/month"
+        },
+        {
+         "p": "See “Memory Care Level of Care Assessment Tool” for more information.",
+         "center": true
+        }
+       ]
+      }
+     ]
+    ],
+    "widths": [
+     62,
+     38
+    ]
+   }
+  ]
+ },
+ {
+  "slug": "garden-apartments-2027",
+  "path": "/pricing/garden-apartments-2027",
+  "title": "How much are the Garden Apartments?",
+  "pdf": "garden apartments 2027 price sheet.pdf",
+  "hero_image_id": 137,
+  "blocks": [
+   {
+    "h": 3,
+    "text": "Garden Apartments"
+   },
+   {
+    "media_text": true,
+    "blocks": [
+     {
+      "table": {
+       "head": [
+        "",
+        "Size Range",
+        "Starting Monthly Fee"
+       ],
+       "rows": [
+        [
+         "One Bedroom",
+         "588 - 940",
+         "$4,360"
+        ],
+        [
+         "Two Bedroom",
+         "916 - 1,271",
+         "$6,370"
+        ],
+        [
+         "Second Person",
+         "None",
+         ""
+        ],
+        [
+         "Community Fee",
+         "None",
+         ""
+        ],
+        [
+         "Entrance Fees:",
+         "$150,000 - $200,000",
+         ""
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "p": "One, two and two bedroom plus den apartments have well-appointed layouts. The building’s community spaces, soaring ceilings, grand staircase, elevator, library, sunroom and lounge plus on-site Concierge are a delight to all residents. Enjoy continental breakfast Mondays, Wednesdays and Fridays; weekly happy hour; twice monthly housekeeping; transportation and more are all included. This well appointed building offers a maintenance-free lifestyle, and provides you all the conveniences, security and support for an active senior lifestyle. **Care Center benefit: two days per year per apartment for a maximum of 10 days.**"
+   }
+  ]
+ },
+ {
+  "slug": "bristol-view-2027",
+  "path": "/pricing/bristol-view-2027",
+  "title": "What is the cost of a room in the Bristol View Independent Living building?",
+  "pdf": "bristol view 2027 price sheet.pdf",
+  "hero_image_id": null,
+  "blocks": [
+   {
+    "h": 3,
+    "text": "Bristol View Apartments"
+   },
+   {
+    "media_text": true,
+    "blocks": [
+     {
+      "table": {
+       "head": null,
+       "rows": [
+        [
+         "Monthly Fee Range:",
+         "$7,500 to $8,200"
+        ],
+        [
+         "Square Footage Range:",
+         "1,300 to 1,575"
+        ],
+        [
+         "Entrance Fee:",
+         "$425,000 to $500,000"
+        ]
+       ]
+      }
+     },
+     {
+      "p": "Skilled Nursing benefit: three days per year per apartment for a maximum of 15 days."
+     }
+    ]
+   },
+   {
+    "p": "16 spacious, one-level apartments, all have two bedrooms and two bathrooms. Some apartments have views of Puget Sound and Mount Rainier, others enjoy a beautiful campus view. Features include secure under building parking, open floor plans, gourmet kitchen with beautiful wood cabinetry and quartz countertops, gas fireplace, full size washer and dryer, oversized walk-in closet in the primary bedroom, maintenance-free living and more."
+   }
+  ]
+ },
+ {
+  "slug": "skilled-nursing-2027",
+  "path": "/pricing/skilled-nursing-2027",
+  "title": "How much are the skilled nursing accommodations at Franke Tobey Jones?",
+  "pdf": "skilled nursing 2027 price sheet.pdf",
+  "hero_image_id": 274,
+  "blocks": [
+   {
+    "h": 3,
+    "text": "Skilled Nursing"
+   },
+   {
+    "media_text": true,
+    "blocks": [
+     {
+      "p": "Our private pay long-term licensed skilled nursing offers excellent care with a 24-hour staff of RNs, LPNs and Certified Nursing Assistants in a friendly, active, peaceful and beautiful environment. We also provide many amenities and care services. The 19 private suites each have a full en-suite bathroom; plus there are two sets of private suites each with a shared bathroom. Residents enjoy chef prepared meals in a lovely dining room as well as many events and programs. Personal laundry, TV, internet and phone included."
+     }
+    ]
+   },
+   {
+    "cols": [
+     [
+      {
+       "p": "**Private suite with shared bath:**\n$580 per day—Rooms #4, 5, 12, 13"
+      },
+      {
+       "p": "**Private suite with private bath:**\n$690 per day"
+      }
+     ],
+     [
+      {
+       "box": [
+        {
+         "p": "**Skilled Nursing Additional Fees:**",
+         "center": true
+        },
+        {
+         "p": "Pharmaceuticals, medical and incontinence supplies."
+        },
+        {
+         "p": "Residents have the opportunity to obtain medical, vision, dental, foot care and PT/OT services on site."
+        },
+        {
+         "p": "The Salon and Spa staff pick up and drop off residents for their favorite hairstyle or manicure/pedicure."
+        },
+        {
+         "p": "_Note: FTJ does not have a contract with Medicare or Medicaid._"
+        }
+       ]
+      }
+     ]
+    ]
+   }
+  ]
+ }
+]

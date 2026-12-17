@@ -103,6 +103,12 @@ add_action( 'wp_footer', function () {
 	?>
 <style>
 .page .content-info-wrap>aside{box-sizing:border-box;background:#efecdb;border-radius:20px;padding:26px 24px 24px}
+.ftj-price-box{background:#f9f7ea;border:1px solid #d9d4b0;border-radius:12px;padding:20px 24px;margin:0 0 20px}.ftj-price-box>*:last-child{margin-bottom:0}
+.ftj-price-table td,.ftj-price-table th,.wp-block-media-text__content table td,.wp-block-media-text__content table th{padding:.3em 1.4em .3em 0;border:0;vertical-align:top}
+.ftj-price-table td:first-child,.ftj-price-table th:first-child{white-space:nowrap}
+.ftj-price-table table{width:auto;max-width:100%}
+.ftj-price-media .wp-block-media-text__content{padding:0 0 0 32px}
+.ftj-price-cols{gap:40px}
 .page .content-info-wrap>aside>*:last-child,.page .content-info-wrap>aside .ftj-sidebar-bridge:last-child{margin-bottom:0 !important}
 .page .content-info-wrap>aside figure.wp-block-image{display:flex;justify-content:center;margin:0 auto;text-align:center}
 .page .content-info-wrap>aside figure.wp-block-image img{margin:0 auto}

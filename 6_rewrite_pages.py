@@ -518,12 +518,25 @@ def main():
             log.info(f"  Photo gallery: {n_gallery} photos (inserted as one gallery block)")
 
         prompt    = build_prompt(page, media_map)
+        expected_text = page.get("body_text", "")      # approved edits already applied: the model should say only this
         rewritten, suggested_slug = call_anthropic(system_prompt, prompt)
 
         if not rewritten:
             log.error("  ✗ API returned nothing — skipping")
             failed += 1
             continue
+
+        # Fidelity gate (WARN-ONLY): did the model keep to the text it was given? See page_fidelity.py
+        try:
+            import page_fidelity
+            fidelity = page_fidelity.check(expected_text, rewritten)
+            page_fidelity.save(fallback_slug, fidelity)
+            (log.warning if fidelity["severity"] in ("HIGH", "MEDIUM") else log.info)(
+                f"  fidelity {page_fidelity.summary_line(fidelity)}")
+            fidelity_short = {k: v for k, v in fidelity.items() if k != "detail"}
+        except Exception as e:                         # a gate bug must never stop a run
+            log.warning(f"  fidelity check failed: {e}")
+            fidelity_short = {}
 
         rewritten, rb_fallback = embeds.expand_roobrik(rewritten)
         if embeds.leftover_tokens(rewritten):
@@ -619,6 +632,7 @@ def main():
             "ai_slug":           suggested_slug,
             "lint":              [f"{sev}:{code}" for sev, code, _ in lint_issues],
             "link_check":        link_check,
+            "fidelity":          fidelity_short,
         }
 
         saved_path = save_result(result)

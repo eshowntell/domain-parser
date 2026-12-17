@@ -331,3 +331,17 @@ ORG_ADDRESS = {
        "postalCode":      "98407",
        "addressCountry":  "US",
 }
+
+
+# ── PDF stage: local price sheets ──────────────────────────────
+# Existing media-library photo (by ID) used as the picture on the page built from each price sheet.
+# Bristol View and Skilled Nursing have none yet (their pages get no picture).
+PDF_PAGE_IMAGES = {
+    "/pricing/ftj-2027": 290,               # exterior-tobey-jones-building-two-story
+    "/pricing/lillian-pratt-2027": 63,      # garden-front-lillian-pratt-multi-jet
+    "/pricing/duplexes-2027": 148,          # duplex-cottage-exterior-white-garage-door
+    "/pricing/memory-care-2027": 145,       # residential-area-traditional-european-style-houses
+    "/pricing/garden-apartments-2027": 137, # aerial-view-residential-complex
+}
+PDF_UPLOAD_LOCAL = False          # True = also upload the price-sheet PDFs and add a "Download the original PDF" block
+PDF_EXTRACT_IMAGES_LOCAL = False  # True = upload images extracted from the price-sheet PDFs (scanned sheets: a snapshot of the page)

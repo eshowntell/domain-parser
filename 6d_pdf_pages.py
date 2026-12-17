@@ -260,6 +260,7 @@ def load_decisions() -> tuple[dict, dict]:
 
 def pdf_slug(url: str) -> str:
     """Derive a filesystem-safe slug from a PDF URL."""
+    url = url.replace("\\", "/")                       # a local Windows path
     filename = unquote(urlparse(url).path.split("/")[-1])
     name = re.sub(r"\.pdf$", "", filename, flags=re.IGNORECASE)
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "document"
@@ -446,7 +447,7 @@ def upload_file(filepath: str, title: str = "") -> dict | None:
             resp = requests.post(
                 MEDIA_EP,
                 files={"file": (filename, f, mime)},
-                data={"title": title or filename, "status": "inherit"},
+                data={"title": title or filename},
                 auth=AUTH,
                 timeout=60,
             )
@@ -497,7 +498,7 @@ def build_prompt(entry: dict, extracted: dict, image_entries: list[dict]) -> str
             img_id = img.get("id", "")
             img_url = img.get("url", "")
             if img_id:
-                lines.append(f"  URL: {img_url}  ID: {img_id}")
+                lines.append(f"  URL: {img_url}  ID: {img_id}" + (f'  ALT: "{img["alt"]}"' if img.get("alt") else ""))
             else:
                 lines.append(f"  URL: {img_url}  (no ID — omit id attribute)")
 
@@ -538,14 +539,32 @@ def append_download_block(content: str, pdf_entry: dict) -> str:
 #  POST TO WP
 # ══════════════════════════════════════════════════════════════════════════════
 
-def post_page(title: str, slug: str, content: str, parent_id: int = 0) -> int | None:
+def fetch_media(media_id: int) -> dict:
+    """An existing media-library image: {id, url, alt}."""
+    try:
+        r = requests.get(f"{MEDIA_EP}/{media_id}", auth=AUTH, params={"_fields": "id,source_url,alt_text"}, timeout=30)
+        r.raise_for_status()
+        j = r.json()
+        return {"id": j["id"], "url": j["source_url"], "alt": j.get("alt_text", "")}
+    except Exception as e:
+        log.warning(f"    Could not read media {media_id}: {e}")
+        return {}
+
+
+def done_key(entry: dict) -> str:
+    """Name of the result file: the page slug from the prep-phase target path, else the PDF's own slug."""
+    tp = (entry.get("target_path") or "").strip("/")
+    return tp.split("/")[-1] if tp else pdf_slug(entry["url"])
+
+
+def post_page(title: str, slug: str, content: str, parent_id: int = 0, existing_id: int = 0) -> int | None:
     """POST a page to WordPress. Returns post_id or None."""
     ok, reason = validate_content(content)
     if not ok:
         log.error(f"    Refusing to post — {reason}")
         return None
 
-    endpoint = f"{config.NEW_SITE_URL.rstrip('/')}/wp-json/wp/v2/pages"
+    endpoint = f"{config.NEW_SITE_URL.rstrip('/')}/wp-json/wp/v2/pages" + (f"/{existing_id}" if existing_id else "")
     payload = {
         "title":   title,
         "content": content,
@@ -607,6 +626,10 @@ def main():
                      help="Process a single PDF by URL path")
     ap.add_argument("--skip-upload",   action="store_true",
                      help="Generate pages but don't upload media to WP")
+    ap.add_argument("--target-prefix", type=str, default=None,
+                     help="Only PDFs whose page path starts with this, e.g. /pricing")
+    ap.add_argument("--local",         action="store_true",
+                     help="Also build pages from the local 2027 price-sheet PDFs (normally 6f_price_pages.py does these, with no AI)")
     ap.add_argument("--all",           action="store_true",
                      help="Ignore the PDF decisions file and process every linked PDF")
     ap.add_argument("--collect-only",  action="store_true",
@@ -639,7 +662,7 @@ def main():
             log.info(f"  Decisions: {len(carry)} carry-over, {len(local)} local PDFs; "
                      f"{len(pdf_entries) - len(kept)} linked PDFs dropped, "
                      f"{len(carry) - len(kept)} carry-over PDFs not linked from any page")
-            for key, d in local.items():
+            for key, d in (local.items() if args.local else []):
                 title = re.sub(r"[-_]+", " ", Path(d["local_path"]).stem).strip().title()
                 kept.append({"url": d["local_path"], "local_path": d["local_path"], "found_on": [],
                              "title_hint": title, "filename": Path(d["local_path"]).name,
@@ -647,6 +670,11 @@ def main():
             pdf_entries = kept
         else:
             log.warning("  No PDF decisions file found: processing every linked PDF (use --all to silence this)")
+
+    if args.target_prefix:
+        pre = "/" + args.target_prefix.strip("/")
+        pdf_entries = [e for e in pdf_entries if (e.get("target_path") or "").startswith(pre)]
+        log.info(f"  --target-prefix {pre}: {len(pdf_entries)} PDFs")
 
     # Save inventory
     os.makedirs(config.DATA_DIR, exist_ok=True)
@@ -679,7 +707,7 @@ def main():
     if not args.force:
         before = len(todo)
         todo = [e for e in todo
-                if not os.path.exists(result_path(pdf_slug(e["url"])))]
+                if not os.path.exists(result_path(done_key(e)))]
         skipped = before - len(todo)
         if skipped:
             log.info(f"  Skipping {skipped} already-processed PDFs (--force to redo)")
@@ -753,21 +781,32 @@ def main():
         pdf_media = {}     # {id, url} for the PDF itself
         image_entries = [] # [{id, url}, ...] for extracted images
 
+        # Price sheets (local PDFs) are replaced by their page: no PDF upload and no download link.
+        # A page can name an existing library photo (config.PDF_PAGE_IMAGES) instead of the PDF's own images,
+        # which for a scanned sheet is just a snapshot of the whole page.
+        upload_pdf = not entry.get("local_path") or getattr(config, "PDF_UPLOAD_LOCAL", False)
+        hero_id = getattr(config, "PDF_PAGE_IMAGES", {}).get(entry.get("target_path", ""))
+        use_extracted = not entry.get("local_path") or getattr(config, "PDF_EXTRACT_IMAGES_LOCAL", False)
+        if hero_id:
+            hero = fetch_media(hero_id)
+            if hero:
+                image_entries.append(hero)
         if not dry_run and not args.skip_upload:
             # Upload the PDF
-            pdf_media = upload_file(local_pdf, title) or {}
-            if pdf_media:
-                media_map[url] = pdf_media
-                time.sleep(0.2)
+            if upload_pdf:
+                pdf_media = upload_file(local_pdf, title) or {}
+                if pdf_media:
+                    media_map[url] = pdf_media
+                    time.sleep(0.2)
 
             # Upload extracted images
-            for img_path in extracted["image_paths"]:
+            for img_path in (extracted["image_paths"] if use_extracted and not hero_id else []):
                 img_name = Path(img_path).stem.replace("_", " ").title()
                 img_result = upload_file(img_path, f"{title} — {img_name}")
                 if img_result:
                     image_entries.append(img_result)
                     time.sleep(0.2)
-        elif extracted["image_paths"]:
+        elif extracted["image_paths"] and use_extracted and not hero_id:
             # Dry run: use local paths as placeholders
             for img_path in extracted["image_paths"]:
                 image_entries.append({"id": "", "url": img_path})
@@ -788,13 +827,31 @@ def main():
         target_path = entry.get("target_path", "")
         if target_path:                       # the prep phase fixed where this page lives
             final_slug = target_path.strip("/").split("/")[-1]
+        prev_id = 0                           # --force on a page already posted: update it, do not create a second one
+        try:
+            with open(result_path(final_slug), encoding="utf-8") as pf:
+                prev_id = int(json.load(pf).get("post_id") or 0)
+        except Exception:
+            pass
 
         # Append download block
-        rewritten = append_download_block(rewritten, {
-            "id":    pdf_media.get("id", 0),
-            "url":   pdf_media.get("url", url),
-            "title": title,
-        })
+        if hero_id and image_entries:         # the chosen photo always opens the page (the AI places it differently each run)
+            hero = image_entries[0]
+            blk = re.search(r'<!-- wp:image \{[^}]*"id":%s[^}]*\} -->.*?<!-- /wp:image -->\s*' % hero_id, rewritten, re.S)
+            if blk:
+                block, rewritten = blk.group(0).strip(), (rewritten[:blk.start()] + rewritten[blk.end():]).strip()
+            else:
+                alt = (hero.get("alt") or "").replace('"', "&quot;")
+                block = (f'<!-- wp:image {{"id":{hero_id},"sizeSlug":"large","linkDestination":"none"}} -->\n'
+                         f'<figure class="wp-block-image size-large"><img src="{hero["url"]}" alt="{alt}" class="wp-image-{hero_id}"/></figure>\n'
+                         f'<!-- /wp:image -->')
+            rewritten = block + "\n\n" + rewritten
+        if upload_pdf:
+            rewritten = append_download_block(rewritten, {
+                "id":    pdf_media.get("id", 0),
+                "url":   pdf_media.get("url", url),
+                "title": title,
+            })
 
         log.info(f"  → /{final_slug}  ({len(rewritten.split())} words)")
 
@@ -813,6 +870,7 @@ def main():
             "word_count_out":    len(rewritten.split()),
             "images_extracted":  len(extracted["image_paths"]),
             "images_uploaded":   len([e for e in image_entries if e.get("id")]),
+            "hero_image_id":     hero_id,
             "pdf_wp_id":         pdf_media.get("id"),
             "pdf_wp_url":        pdf_media.get("url", ""),
             "post_id":           None,
@@ -834,7 +892,7 @@ def main():
                     parent_id = _rewrite_mod().ensure_parent_chain("", False, target_path)
                 except Exception as e:
                     log.warning(f"    Could not build the parent pages for {target_path}: {e}")
-            post_id = post_page(title, final_slug, rewritten, parent_id)
+            post_id = post_page(title, final_slug, rewritten, parent_id, prev_id)
             if post_id:
                 result["post_id"]   = post_id
                 result["posted_at"] = datetime.utcnow().isoformat() + "Z"
