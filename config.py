@@ -293,6 +293,7 @@ SIDEBAR_LAST_IMAGES = ["best-in-senior-living"]
 # Buttons with this text always go to the sidebar (joining its other buttons, or at the top of it if it has none).
 # A lone button that opens a page is moved there too. See sidebar_layout.consolidate_buttons.
 SIDEBAR_BUTTON_TEXTS = ["schedule a tour"]
+LINK_STRIP_PATHS = ["/pnsws-payment"]   # dead pages: a link to any of these paths is removed in the rewrite (text kept). Add more here.
 LINK_STRIP_DROPPED_PDFS = True   # links to PDFs marked Drop in ftj_pdf_decisions.csv are removed (text kept) in the rewrite
 LINK_REPAIR = True   # links the rewrite dropped are added back as a "Related links" list (and logged); False = log only
 SIDEBAR_CTA_HEADINGS = ["pricing"]   # a "Pricing" heading + short sentence + button: drop heading/sentence, button goes to the sidebar
@@ -345,3 +346,9 @@ PDF_PAGE_IMAGES = {
 }
 PDF_UPLOAD_LOCAL = False          # True = also upload the price-sheet PDFs and add a "Download the original PDF" block
 PDF_EXTRACT_IMAGES_LOCAL = False  # True = upload images extracted from the price-sheet PDFs (scanned sheets: a snapshot of the page)
+
+
+# Placeholder ("coming soon") pages: new path -> the message the stub should show. Listed in output/07_stub_pages.csv.
+STUB_MESSAGES = {
+    "/living-options/floor-plans": "Floor plans are coming soon. In the meantime, call us or schedule a tour and we will gladly walk you through our apartments.",
+}

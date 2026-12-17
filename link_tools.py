@@ -104,6 +104,20 @@ def is_dropped_pdf(href: str) -> bool:
     return p.path.lower().endswith(".pdf") and unquote(p.path.split("/")[-1]).lower() in dropped_pdfs()
 
 
+def is_stripped(href: str) -> bool:
+    """A link we remove (keeping its words): a dropped PDF, or an internal path listed in config.LINK_STRIP_PATHS."""
+    if is_dropped_pdf(href):
+        return True
+    paths = [x.rstrip("/").lower() for x in getattr(config, "LINK_STRIP_PATHS", [])]
+    if not paths:
+        return False
+    p = urlparse((href or "").strip())
+    host = p.netloc.lower()
+    if host and not any(h in host for h in ("alpha.local", "franketobeyjones.com", "ftj2027.local")):
+        return False
+    return (p.path.rstrip("/").lower() or "/") in paths
+
+
 def page_links(soup, page_url: str) -> list[dict]:
     """All links in an (already chrome-stripped) soup, in document order."""
     out = []
@@ -117,7 +131,7 @@ def page_links(soup, page_url: str) -> list[dict]:
             "href": href, "abs": absu, "kind": kind,
             "visible": bool(text or img),
             "img_src": (img.get("src") or img.get("data-src") or "") if img else "",
-            "dropped": is_dropped_pdf(absu),
+            "dropped": is_stripped(absu),
         })
     return out
 
@@ -130,7 +144,7 @@ def inline_links(soup, page_url: str) -> None:
             continue
         img = a.find("img")
         text = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
-        if is_dropped_pdf(absu):                    # the PDF is not coming over: keep the words, lose the link
+        if is_stripped(absu):                       # the PDF is not coming over / the page is dead: keep the words, lose the link
             a.replace_with(text)
             continue
         if not text and img:

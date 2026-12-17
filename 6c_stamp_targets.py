@@ -100,14 +100,23 @@ def main():
     for new, olds in by_target.items():
         if len(olds) > 1:
             issues.append(f"two pages would be built at {new}: " + ", ".join(olds))
-    known = set(build.values()) | decided_paths
+    nav_paths = set()                                  # the dashboard's navigation export: every kept page's final path + the 'page needed' entries
+    navf = config.prep_file("ftj_navigation_map.csv")
+    if os.path.exists(navf):
+        import csv as _csv
+        for nr in _csv.DictReader(open(navf, encoding="utf-8-sig", newline="")):
+            k = (nr.get("kind") or "").strip()
+            pth = (nr.get("new_path") or nr.get("old_path") or "") if k == "kept" else (nr.get("old_path") or "") if k == "page needed" else ""
+            if pth:
+                nav_paths.add(norm_path(pth))
+    known = set(build.values()) | decided_paths | nav_paths
     known |= {path_of(u) for u in build}               # a moved page's old path no longer exists, but harmless here
     for new in sorted(set(build.values())):
         par = parent_of(new)
         if par and par not in known and par not in set(pdf.values()):
             issues.append(f"{new}: parent {par} is not a kept page or build target (needs a 'page needed' entry or will be a stub)")
     for old, new in redirect.items():
-        if new not in set(build.values()) and new not in decided_paths:
+        if new not in set(build.values()) and new not in decided_paths and new not in nav_paths:
             issues.append(f"redirect {old} -> {new}: target is not a page we will build")
 
     os.makedirs(config.DATA_DIR, exist_ok=True)

@@ -53,7 +53,7 @@ Prove the page pipeline end to end on a few more page types, then the media step
 ### Checkpoint: see where we are
 The best big review point. Expect new work to surface here. Before the big run, also settle:
 - [x] ACF Pro: installed on ftj2027 by copying the plugin from ftj-5 (v6.8.11), active, all 10 `acf/*` blocks registered; no key needed on localhost. "Show in REST API" setting: still waiting on the agency's reply. With Pro, the hero image and header rows work and the sidebar plugin could be swapped for the theme's own sidebar rows (or kept)
-- [ ] Phoso: re-apply "caption every image" (it is missing from `F:\phoso\src\florence.py`) unless the new captioner replaces it
+- [x] Phoso caption-everything fix: dropped (its code was copied and integrated here; another LLM does the captions)
 - [ ] Move the `ftj-button-grid` CSS from Customizer Additional CSS into the plugin so it ships with the blocks
 - [ ] Agency handoff notes: plugin, widgets (green and tan boxes), Additional CSS, the theme's `is_favicon` warning, that the agency's own staging still has the old tan-box layout
 - [ ] Clean up stale docs: `PIPELINE.md` still says `ftj4.local` and `E:\image_sorter` in places
@@ -102,6 +102,7 @@ captioner, upload as drafts, link scan, redirects, schema and meta. Then the age
 
 ## Still open after 2026-12-17
 - Price pages: you review them in the browser (columns just tightened); Bristol View photo; run the 28 carry-over PDFs through the PDF stage.
+- Pages not kept (non-blog) redirect list for review: `output/07_redirects_pages_not_kept.csv` (69 rows; 29 go to home)
 - Decide the page-rewrite policy after reading the fidelity flags (hold HIGH pages? verbatim mode?). Memory Care page source also carries old PHP warnings (not a keeper).
 - Footer: not built (badges are in the media library).
 - Skilled Nursing text edit: replace the pricing paragraph with the button (find text agreed, not yet entered in the dashboard); re-export the money plan and text edits.
