@@ -26,7 +26,7 @@ Usage:
   python 6c_stamp_targets.py --stamp-decisions     # also stamp 06c_decisions_pages.json (backs it up first)
   python 6c_stamp_targets.py --remap path\\to\\ftj_remap_map.csv
 """
-import argparse, csv, json, os, shutil, datetime
+import argparse, csv, json, os, re, shutil, datetime
 from urllib.parse import urlsplit
 
 import config
@@ -46,6 +46,8 @@ def norm_path(p):
         return ""
     if not p.startswith("/"):
         p = "/" + p
+    p = re.sub(r"/{2,}", "/", p)                 # '/a//b' -> '/a/b'
+    p = re.sub(r"\.pdf$", "", p)                 # a built page never ends in .pdf
     return p.rstrip("/") or "/"
 
 
@@ -60,15 +62,14 @@ def parent_of(p):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--remap", default=os.path.join(config.BASE_DIR, "ftj_remap_map.csv"))
+    ap.add_argument("--remap", default=config.prep_file("ftj_remap_map.csv"))
     ap.add_argument("--stamp-decisions", action="store_true")
     a = ap.parse_args()
 
     if not os.path.exists(a.remap):
         print(f"Not found: {a.remap}\nExport 'full remap CSV' from the dashboard's Remap Helper first.")
         return
-    with open(a.remap, encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
+    rows = config.read_remap(a.remap)
 
     build, redirect, pdf = {}, {}, {}
     for r in rows:

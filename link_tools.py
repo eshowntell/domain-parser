@@ -10,8 +10,9 @@ Every <a href> in a page's content area is recorded in order with its text, targ
 The same inventory feeds (a) the text the model sees (links are kept inline as [text](href)) and (b) a check after the
 rewrite that every source link is in the output and nothing was invented. The remap step later reads the same lists.
 """
+import os
 import re
-from urllib.parse import urljoin, urlparse, urldefrag
+from urllib.parse import urljoin, urlparse, urldefrag, unquote
 
 import config
 
@@ -80,6 +81,29 @@ def norm(href: str, page_url: str = "") -> str:
     return f"{host}{p.path.rstrip('/')}" + (f"?{p.query}" if p.query else "")
 
 
+_DROPPED = None
+
+
+def dropped_pdfs() -> set:
+    """Lower-cased file names of the PDFs the prep phase decided to drop (ftj_pdf_decisions.csv, decision Drop)."""
+    global _DROPPED
+    if _DROPPED is None:
+        import csv
+        _DROPPED = set()
+        path = config.prep_file("ftj_pdf_decisions.csv")
+        if os.path.exists(path) and getattr(config, "LINK_STRIP_DROPPED_PDFS", True):
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                for r in csv.DictReader(f):
+                    if (r.get("decision") or "").strip().lower() == "drop":
+                        _DROPPED.add(unquote((r.get("file") or "").strip()).lower())
+    return _DROPPED
+
+
+def is_dropped_pdf(href: str) -> bool:
+    p = urlparse((href or "").strip())
+    return p.path.lower().endswith(".pdf") and unquote(p.path.split("/")[-1]).lower() in dropped_pdfs()
+
+
 def page_links(soup, page_url: str) -> list[dict]:
     """All links in an (already chrome-stripped) soup, in document order."""
     out = []
@@ -93,6 +117,7 @@ def page_links(soup, page_url: str) -> list[dict]:
             "href": href, "abs": absu, "kind": kind,
             "visible": bool(text or img),
             "img_src": (img.get("src") or img.get("data-src") or "") if img else "",
+            "dropped": is_dropped_pdf(absu),
         })
     return out
 
@@ -105,6 +130,9 @@ def inline_links(soup, page_url: str) -> None:
             continue
         img = a.find("img")
         text = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+        if is_dropped_pdf(absu):                    # the PDF is not coming over: keep the words, lose the link
+            a.replace_with(text)
+            continue
         if not text and img:
             text = "[image link: " + ((img.get("alt") or "").strip() or "no alt") + "]"
         if not text:
@@ -116,7 +144,7 @@ def check(source_links: list[dict], html_out: str, page_url: str) -> dict:
     """1:1 check of a page's source links against hrefs in the rewritten content (sidebar blocks included)."""
     want = {}
     for l in source_links:
-        if l["kind"] in ("anchor", "image", "other") or not l.get("visible", True):
+        if l["kind"] in ("anchor", "image", "other") or not l.get("visible", True) or l.get("dropped"):
             continue
         want.setdefault(norm(l["abs"], page_url), l)
     got = {}

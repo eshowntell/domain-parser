@@ -69,7 +69,7 @@ except Exception:
 log = setup_logging("6e_money_worklist")
 
 ROOT      = os.path.dirname(os.path.abspath(__file__))
-PLAN_CSV  = os.path.join(ROOT, "ftj_money_plan.csv")
+PLAN_CSV  = config.prep_file("ftj_money_plan.csv")
 CONTENT   = os.path.join(config.DATA_DIR, "02_content.json")
 SCAN      = os.path.join(config.DATA_DIR, "02_price_scan.json")
 SHEET_CSV = os.path.join(config.OUTPUT_DIR, "06e_money_edits.csv")
@@ -233,7 +233,7 @@ from money_edits import flex as _flex
 
 
 def compile_pairs(args):
-    path = args.compile_pairs if isinstance(args.compile_pairs, str) else os.path.join(ROOT, "ftj_text_edits.csv")
+    path = args.compile_pairs if isinstance(args.compile_pairs, str) else config.prep_file("ftj_text_edits.csv")
     if not os.path.exists(path):
         log.error(f"  Text edits CSV not found: {path}\n  In the dashboard: Text edits tab > Export text edits CSV, "
                   f"then save it in the project root.")

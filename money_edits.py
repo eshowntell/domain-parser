@@ -31,20 +31,31 @@ def norm(u: str) -> str:
     return (u or "").strip().rstrip("/")
 
 
+_PHONE = r"\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}"
+
+
 def flex(find: str) -> str:
-    """Regex for `find` that tolerates whitespace, curly-quote and dash differences."""
+    """Regex for `find` that tolerates whitespace, curly-quote and dash differences, a stray space
+    before sentence punctuation (the scrape gives 'today !' where the page says 'today!'), and a
+    different phone number (the dashboard can show the corrected number, the page still holds the old one)."""
     def tok(w: str) -> str:
+        if "PHONENUM" in w:
+            head, _, tail = w.partition("PHONENUM")
+            return re.escape(head) + _PHONE + ((r"\s*" + tok(tail)) if tail else "")
         out = ""
-        for ch in w:
+        for k, ch in enumerate(w):
             if ch in "'’‘":
                 out += "['’‘]"
             elif ch in '"“”':
                 out += '["“”]'
             elif ch in "-–—":
-                out += "[-–—]"
+                out += r"\s*[-–—]\s*" if (k == 0 or k == len(w) - 1 or ch in "–—") else "[-–—]"
+            elif ch in "!?.,;:" and k > 0:
+                out += r"\s*" + re.escape(ch)
             else:
                 out += re.escape(ch)
         return out
+    find = re.sub(_PHONE, "PHONENUM", find)
     return r"\s+".join(tok(w) for w in re.split(r"\s+", find.strip()) if w)
 
 

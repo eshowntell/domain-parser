@@ -183,7 +183,34 @@ GA4_PAGEVIEWS_COLUMN = None   # e.g. "Views"      — None = auto-detect
 
 # ── Phase 2 paths ─────────────────────────────────────────────
 PHASE2_REWRITE_DIR = os.path.join(DATA_DIR, "06_rewrite")   # one JSON per rewritten page
-PHASE2_KEEPER_CSV  = os.path.join(BASE_DIR, "ftj_keeper_list.csv")
+# Dashboard exports (ftj_keeper_list.csv, ftj_remap_map.csv, ftj_money_plan.csv, ftj_text_edits.csv,
+# ftj_pdf_decisions.csv, ftj_decisions.csv). A copy in the project root wins; otherwise the prep folder is used.
+PREP_DIR = os.path.join(BASE_DIR, "prep-phase-data-output")
+
+
+def prep_file(name: str) -> str:
+    root = os.path.join(BASE_DIR, name)
+    if os.path.exists(root):
+        return root
+    alt = os.path.join(PREP_DIR, name)
+    return alt if os.path.exists(alt) else root
+
+
+REMAP_HEADER = ["old_url", "old_path", "new_path", "status", "title", "note"]
+
+
+def read_remap(path: str) -> list:
+    """Rows of ftj_remap_map.csv as dicts. Copes with a header line that got lost or sorted down into the data."""
+    import csv
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rows = [r for r in csv.reader(f) if any(c.strip() for c in r)]
+    rows = [r for r in rows if r[0].strip().lower() != "old_url"]
+    return [dict(zip(REMAP_HEADER, r + [""] * (len(REMAP_HEADER) - len(r)))) for r in rows]
+
+
+PHASE2_KEEPER_CSV  = prep_file("ftj_keeper_list.csv")
 
 # Image URL CSV exported from the audit Excel (Page Content tab).
 # Col A = page URL, col G = image URLs, col H = video URLs.
@@ -266,6 +293,7 @@ SIDEBAR_LAST_IMAGES = ["best-in-senior-living"]
 # Buttons with this text always go to the sidebar (joining its other buttons, or at the top of it if it has none).
 # A lone button that opens a page is moved there too. See sidebar_layout.consolidate_buttons.
 SIDEBAR_BUTTON_TEXTS = ["schedule a tour"]
+LINK_STRIP_DROPPED_PDFS = True   # links to PDFs marked Drop in ftj_pdf_decisions.csv are removed (text kept) in the rewrite
 LINK_REPAIR = True   # links the rewrite dropped are added back as a "Related links" list (and logged); False = log only
 SIDEBAR_CTA_HEADINGS = ["pricing"]   # a "Pricing" heading + short sentence + button: drop heading/sentence, button goes to the sidebar
 

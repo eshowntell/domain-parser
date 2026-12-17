@@ -41,6 +41,8 @@ Outputs
 """
 
 import argparse
+import csv
+import shutil
 import json
 import logging
 import os
@@ -205,6 +207,51 @@ def collect_pdf_urls() -> list[dict]:
     results = sorted(pdf_urls.values(), key=lambda x: x["url"])
     log.info(f"  Found {len(results)} unique PDF URLs across {len(pages)} pages")
     return results
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  DECISIONS (prep phase)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _pdf_key(u: str) -> str:
+    """Compare PDFs by lower-cased file name (hosts and folders differ between exports)."""
+    u = (u or "").strip().strip('"').replace("\\", "/")
+    return unquote(u.split("/")[-1]).lower()
+
+
+def _clean_path(p: str) -> str:
+    p = re.sub(r"/{2,}", "/", "/" + (p or "").strip().strip("/"))
+    return re.sub(r"\.pdf$", "", p).lower()
+
+
+def load_decisions() -> tuple[dict, dict]:
+    """
+    ftj_pdf_decisions.csv  -> which PDFs become pages (decision 'Carry over'; Drop/drop = skip)
+    ftj_remap_map.csv      -> where each carried PDF's page lives (rows with status 'pdf source')
+    Returns ({file key: {url, target_path}}, {file key: local path of a PDF that is not on the old site}).
+    """
+    carry, local = {}, {}
+    dec_csv = config.prep_file("ftj_pdf_decisions.csv")
+    remap_csv = config.prep_file("ftj_remap_map.csv")
+    if os.path.exists(dec_csv):
+        with open(dec_csv, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                if (r.get("decision") or "").strip().lower().startswith("carry"):
+                    carry[_pdf_key(r.get("file") or r.get("url"))] = {
+                        "url": (r.get("url") or "").strip(), "target_path": _clean_path(r.get("target_path", ""))}
+    for r in config.read_remap(remap_csv):
+        if (r.get("status") or "").strip().lower() != "pdf source":
+            continue
+        old = (r.get("old_url") or "").strip().strip('"')
+        key, tp = _pdf_key(old), _clean_path(r.get("new_path", ""))
+        if re.match(r"^[A-Za-z]:[\\/]", old):                 # a PDF on this PC (e.g. the 2027 price sheets)
+            if os.path.exists(old):
+                local[key] = {"local_path": old, "target_path": tp, "title_hint": r.get("title", "")}
+            else:
+                log.warning(f"  Local PDF not found, skipped: {old}")
+        elif key in carry and tp:
+            carry[key]["target_path"] = tp                       # the remap's path wins
+    return carry, local
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -543,6 +590,11 @@ def save_result(result: dict) -> str:
 #  MAIN
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _rewrite_mod():
+    import importlib
+    return importlib.import_module("6_rewrite_pages")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Phase 2: Convert PDFs to searchable WP pages")
     ap.add_argument("--post",          action="store_true",
@@ -555,6 +607,8 @@ def main():
                      help="Process a single PDF by URL path")
     ap.add_argument("--skip-upload",   action="store_true",
                      help="Generate pages but don't upload media to WP")
+    ap.add_argument("--all",           action="store_true",
+                     help="Ignore the PDF decisions file and process every linked PDF")
     ap.add_argument("--collect-only",  action="store_true",
                      help="Just discover PDF URLs and write inventory — process nothing")
     args = ap.parse_args()
@@ -571,6 +625,28 @@ def main():
     # ── Collect PDF URLs ──────────────────────────────────────
     log.info("\nScanning content inventory for PDF links …")
     pdf_entries = collect_pdf_urls()
+
+    # Keep only the PDFs the prep phase decided to carry over, and add the local price sheets
+    if not args.all:
+        carry, local = load_decisions()
+        if carry or local:
+            kept = []
+            for e in pdf_entries:
+                d = carry.get(_pdf_key(e["url"]))
+                if d:
+                    e["target_path"] = d["target_path"]
+                    kept.append(e)
+            log.info(f"  Decisions: {len(carry)} carry-over, {len(local)} local PDFs; "
+                     f"{len(pdf_entries) - len(kept)} linked PDFs dropped, "
+                     f"{len(carry) - len(kept)} carry-over PDFs not linked from any page")
+            for key, d in local.items():
+                title = re.sub(r"[-_]+", " ", Path(d["local_path"]).stem).strip().title()
+                kept.append({"url": d["local_path"], "local_path": d["local_path"], "found_on": [],
+                             "title_hint": title, "filename": Path(d["local_path"]).name,
+                             "target_path": d["target_path"]})
+            pdf_entries = kept
+        else:
+            log.warning("  No PDF decisions file found: processing every linked PDF (use --all to silence this)")
 
     # Save inventory
     os.makedirs(config.DATA_DIR, exist_ok=True)
@@ -643,6 +719,8 @@ def main():
 
         # 1. Download
         local_pdf = os.path.join(PDF_DIR, slug + ".pdf")
+        if entry.get("local_path") and not os.path.exists(local_pdf):
+            shutil.copy(entry["local_path"], local_pdf)
         if not os.path.exists(local_pdf):
             if not download_pdf(url, local_pdf):
                 failed += 1
@@ -707,6 +785,9 @@ def main():
         # Resolve slug
         final_slug = suggested_slug or slug
         final_slug = re.sub(r"^blog-", "", final_slug.strip("/"))
+        target_path = entry.get("target_path", "")
+        if target_path:                       # the prep phase fixed where this page lives
+            final_slug = target_path.strip("/").split("/")[-1]
 
         # Append download block
         rewritten = append_download_block(rewritten, {
@@ -720,6 +801,7 @@ def main():
         # 5. Build result record
         result = {
             "slug":              final_slug,
+            "target_path":       target_path,
             "title":             title,
             "source_pdf_url":    url,
             "found_on":          entry.get("found_on", []),
@@ -746,7 +828,13 @@ def main():
 
         # 6. POST to WP
         if not dry_run:
-            post_id = post_page(title, final_slug, rewritten)
+            parent_id = 0
+            if target_path:
+                try:
+                    parent_id = _rewrite_mod().ensure_parent_chain("", False, target_path)
+                except Exception as e:
+                    log.warning(f"    Could not build the parent pages for {target_path}: {e}")
+            post_id = post_page(title, final_slug, rewritten, parent_id)
             if post_id:
                 result["post_id"]   = post_id
                 result["posted_at"] = datetime.utcnow().isoformat() + "Z"

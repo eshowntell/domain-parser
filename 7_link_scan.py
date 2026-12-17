@@ -69,12 +69,12 @@ def as_list(v):
 def main():
     ap = argparse.ArgumentParser()
     root = config.BASE_DIR
-    ap.add_argument("--keepers", default=os.path.join(root, "ftj_keeper_list.csv"))
-    ap.add_argument("--decisions", default=os.path.join(root, "ftj_decisions.csv"))
-    ap.add_argument("--remap", default=os.path.join(root, "ftj_remap_map.csv"))
+    ap.add_argument("--keepers", default=config.prep_file("ftj_keeper_list.csv"))
+    ap.add_argument("--decisions", default=config.prep_file("ftj_decisions.csv"))
+    ap.add_argument("--remap", default=config.prep_file("ftj_remap_map.csv"))
     a = ap.parse_args()
 
-    remap_rows = read_csv(a.remap)
+    remap_rows = config.read_remap(a.remap)
     if not remap_rows:
         print(f"No remap rows found in {a.remap}. Export 'full remap CSV' from the Remap Helper first.")
     keepers = {norm(r["URL"]): r["URL"] for r in read_csv(a.keepers) if r.get("URL")}
