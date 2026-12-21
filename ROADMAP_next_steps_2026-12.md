@@ -33,7 +33,7 @@ Prove the page pipeline end to end on a few more page types, then the media step
 - [ ] Try 2 or 3 other page types (plain info page, a page with a table, a page with no sidebar needs)
 - [ ] Featured image / hero: staging shows no hero image on this page; decide the rule for migrated pages (started: a page that opens with one paragraph then one image gets the image first; AI enhancement will put its question and answer above it)
 - [ ] PDF stage: reads `ftj_pdf_decisions.csv` (28 carry-over PDFs). The 7 local price sheets are NOT built by it any more (see `6f_price_pages.py`, done). Still to run: the 28 carry-over PDFs (dry run, then `--post` as drafts); image-placeholder block and publish gate still to decide
-- [ ] Page fidelity: gate built in WARN-ONLY mode (`page_fidelity.py`). Next: review the flags over a larger run, then decide whether HIGH holds a page, and whether pages move to a verbatim mode (AI chooses layout only, never words)
+- [x] Page policy decided 2026-12-17: pages are EDITED, not rewritten (`PAGE_MODE = "edit"` in `config.py`; blogs keep free rewriting). The model only lays the source text out in blocks; `page_fidelity.py` then puts the source's words back for anything reworded, removes invented sentences, puts back left-out ones, and holds a page that still differs (`PAGE_HOLD_ON_FIDELITY`; `--post` skips it). Test on the 6 saved pages: all PASS (130/130 FAQ sentences verbatim). Still to try: other page types (plain info, table, no-sidebar) and links inside paragraphs (those are left to the gate)
 - [ ] Pricing removal and phone-number replacement (planned earlier, see project memory)
 
 ### Phase 2: blogs, the same way

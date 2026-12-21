@@ -48,6 +48,7 @@ def _norm(t: str) -> str:
 
 
 def _words(t: str) -> list:
+    t = re.sub(r"https?://\S+", " ", _norm(t))                              # addresses are not words
     return re.findall(r"[a-z0-9$][a-z0-9$,.'/%-]*", _norm(t).lower())
 
 
@@ -90,7 +91,9 @@ def clean_source(text: str) -> tuple:
     t = re.sub(r"\{\{[^}]*\}\}", " ", t)
     t = re.sub(r"<[^>]+>", " ", t)                                          # raw html in an edit's replacement text
     t = re.sub(r"\b\w*_shortcode_\d+_placeholder\b", " ", t)                # gallery/shortcode placeholders from the extract
+    t = re.sub(r"\[\[image link:[^\]]*\]\]\([^)]*\)", " ", t)                 # an image wrapped in a link: [[image link: alt]](href)
     t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)                         # [text](href) -> text
+    t = re.sub(r"https?://\S+", " ", t)                                    # leftover addresses: their digits are not facts
     t = re.sub(r"\[image link:[^\]]*\]", " ", t)
     php = re.findall(r"(?:Warning|Notice|Deprecated|Fatal error)\s*:.{0,600}?on line \d+", t, re.S)   # PHP warnings the old site printed into the page
     t = re.sub(r"(?:Warning|Notice|Deprecated|Fatal error)\s*:.{0,600}?on line \d+", " ", t, flags=re.S)
@@ -148,6 +151,13 @@ def _caps(sentences: list) -> set:
     return out
 
 
+def _ignorable(s: str, w: list) -> bool:
+    """A source line that is not a sentence to keep: a run of captions / labels (12+ words, no closing punctuation)."""
+    if re.search(r"\bRelated Articles\b", s):                                # the old blog-roll widget's heading + titles
+        return True
+    return len(w) >= 12 and not re.search(r"[.!?][\"')]*$", s)
+
+
 # ── the check ────────────────────────────────────────────────────────────────
 def check(source_text: str, output_html: str) -> dict:
     source_text, noise = clean_source(source_text)
@@ -176,6 +186,8 @@ def check(source_text: str, output_html: str) -> dict:
     for s in src_s:
         w = _words(s)
         if len(w) < MIN_WORDS:
+            continue
+        if _ignorable(s, w):
             continue
         if _cover(w, out_g) < NEW_NGRAM:
             omitted.append(s)
@@ -220,6 +232,209 @@ def save(slug: str, result: dict) -> None:
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, slug + ".json"), "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2, ensure_ascii=False)
+
+
+# ── repair: put the source's own words back ──────────────────────────────────
+def _raw_sentences(text: str) -> list:
+    out = []
+    for chunk in re.split(r"\n+", text):
+        for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\"'(\[])", chunk):
+            s = re.sub(r"[ \t\u00a0]+", " ", _html.unescape(s)).strip()
+            if s:
+                out.append(s)
+    return out
+
+
+_LEAF = re.compile(r"(<(p|li|td|th)(?:\s[^>]*)?>)(.*?)(</\2>)", re.S)
+_MARKUP = re.compile(r"<(?!/?br\b)[a-zA-Z/]")
+
+
+def repair(source_text: str, html_in: str) -> tuple:
+    """Make the model's text the source's text. In every plain paragraph / list item / table cell:
+         a sentence that matches the source        -> kept
+         a sentence that is the source reworded    -> replaced by the source sentence, word for word
+         a sentence that is not in the source      -> removed (a paragraph left empty is removed with its block)
+       Elements that contain inline markup (links, bold) are left alone and left to the gate.
+       Returns (html, {"restored": n, "removed": n, "blocks_removed": n, "skipped_markup": n})."""
+    st, _ = clean_source(source_text)
+    src = []
+    for r in _raw_sentences(st):
+        w = _words(r)
+        if w:
+            src.append({"raw": r, "w": w, "g": _gram_sets(w)})
+    all_g = _gram_sets([w for s in src for w in s["w"]])
+    used, stats = set(), {"restored": 0, "removed": 0, "blocks_removed": 0, "skipped_markup": 0}
+
+    def best(w):
+        g = _gram_sets(w)
+        top, ti = 0.0, -1
+        for i, s in enumerate(src):
+            sc = (_cover(w, s["g"]) + _cover(s["w"], g)) / 2
+            if sc > top:
+                top, ti = sc, i
+        return ti, top
+
+    def fix_line(line):
+        parts = []
+        for s in _raw_sentences(line):
+            w = _words(s)
+            if len(w) < MIN_WORDS:
+                parts.append(s)
+                continue
+            if _cover(w, all_g) >= SAME_NGRAM:
+                i, sc = best(w)
+                if i >= 0 and sc >= SAME_NGRAM:
+                    used.add(i)
+                parts.append(s)
+                continue
+            i, sc = best(w)
+            if i >= 0 and sc >= 0.55 and i not in used:
+                used.add(i)
+                parts.append(src[i]["raw"])
+                stats["restored"] += 1
+            else:
+                stats["removed"] += 1
+        return " ".join(parts)
+
+    def fix(m):
+        open_t, tag, inner, close_t = m.group(1), m.group(2), m.group(3), m.group(4)
+        if _MARKUP.search(inner):
+            stats["skipped_markup"] += 1
+            return m.group(0)
+        text = _html.unescape(re.sub(r"<br\s*/?>", "\n", inner))
+        lines = [fix_line(l) for l in text.split("\n") if l.strip()]
+        lines = [l for l in lines if l]
+        if not lines:
+            stats["blocks_removed"] += 1
+            return "<!--ftj-remove-->" if tag == "p" else (open_t + close_t if tag in ("td", "th") else "")
+        return open_t + "<br>".join(_html.escape(l, quote=False) for l in lines) + close_t
+
+    out = _LEAF.sub(fix, html_in)
+    out = re.sub(r"<!-- wp:paragraph[^>]*-->\s*<!--ftj-remove-->\s*<!-- /wp:paragraph -->\s*", "", out)
+    out = out.replace("<!--ftj-remove-->", "")
+    return out, stats
+
+
+_ELEM = re.compile(r"<(p|li|td|th|summary|h[1-6])(?:\s[^>]*)?>(.*?)</\1>", re.S)
+_CLOSER = re.compile(r"<!-- /wp:([\w/-]+) -->")
+_OWN_BLOCK = {"paragraph", "heading", "list", "table", "details", "quote", "pullquote", "verse", "preformatted"}
+
+
+def _plain(inner: str) -> str:
+    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
+
+
+def restore_omitted(source_text: str, html_in: str) -> tuple:
+    """Put back, word for word, every source sentence the page left out: after the sentence that precedes it in the source
+       (a left-out question with its answers becomes a details block when the page uses them). -> (html, [restored sentences])"""
+    st, _ = clean_source(source_text)
+    src = []
+    for r in _raw_sentences(st):
+        w = _words(r)
+        if len(w) >= MIN_WORDS and not _ignorable(r, w):
+            src.append({"raw": r, "w": w, "g": _gram_sets(w)})
+    restored, html_cur = [], html_in
+    for _ in range(80):
+        out_units, every_word = [], []                  # (end_pos, tag, start_pos, words, grams)
+        for m in _ELEM.finditer(html_cur):
+            for sent in _sentences(_plain(m.group(2))):
+                w = _words(sent)
+                every_word.extend(w)
+                if len(w) >= MIN_WORDS:
+                    out_units.append((m.end(), m.group(1), m.start(), w, _gram_sets(w)))
+        out_all = _gram_sets(every_word)
+        present = {}
+        missing = []
+        for i, s in enumerate(src):
+            if _cover(s["w"], out_all) >= NEW_NGRAM:
+                top, pos = 0.0, None
+                for u in out_units:
+                    sc = (_cover(s["w"], u[4]) + _cover(u[3], s["g"])) / 2
+                    if sc > top:
+                        top, pos = sc, u
+                if pos is not None and top >= 0.5:
+                    present[i] = pos
+            else:
+                missing.append(i)
+        if not missing:
+            break
+        i0 = missing[0]
+        group = [i0]
+        while group[-1] + 1 in missing:
+            group.append(group[-1] + 1)
+        prev = [j for j in present if j < i0]
+        anchor = present[max(prev)] if prev else None
+        uses_details = "<summary" in html_cur
+        blocks, k = [], 0
+        starts_q = src[group[0]]["raw"].rstrip().endswith("?") and len(src[group[0]]["w"]) <= 30 and uses_details
+        while k < len(group):
+            r = src[group[k]]["raw"]
+            if r.rstrip().endswith("?") and uses_details and len(src[group[k]]["w"]) <= 30:
+                answers = []
+                k += 1
+                while k < len(group) and not src[group[k]]["raw"].rstrip().endswith("?"):
+                    answers.append(src[group[k]]["raw"])
+                    k += 1
+                inner = "\n".join(f"<!-- wp:paragraph -->\n<p>{_html.escape(a, quote=False)}</p>\n<!-- /wp:paragraph -->" for a in answers)
+                blocks.append(f'<!-- wp:details -->\n<details class="wp-block-details"><summary>{_html.escape(r, quote=False)}</summary>\n{inner}\n</details>\n<!-- /wp:details -->')
+            else:
+                blocks.append(f"<!-- wp:paragraph -->\n<p>{_html.escape(r, quote=False)}</p>\n<!-- /wp:paragraph -->")
+                k += 1
+        text = "\n\n".join(blocks)
+        if anchor is None:
+            pos = 0
+            ins = text + "\n\n"
+        else:
+            end, tag = anchor[0], anchor[1]
+            if tag == "summary":
+                pos, ins = end, "\n" + text
+            else:
+                lo = html_cur.rfind("<!-- wp:details", 0, end)
+                lc = html_cur.find("<!-- /wp:details -->", lo) if lo >= 0 else -1
+                inside = lo >= 0 and lc >= end
+                if starts_q and inside:                 # a new question goes after the details block it would otherwise land in
+                    pos = lc + len("<!-- /wp:details -->")
+                else:
+                    c = _CLOSER.search(html_cur, end)
+                    if c and c.group(1) == "list-item":
+                        c = _CLOSER.search(html_cur, c.end())
+                    pos = c.end() if c and c.group(1) in _OWN_BLOCK else end
+                ins = "\n\n" + text
+        html_cur = html_cur[:pos] + ins + html_cur[pos:]
+        restored.extend(src[g]["raw"] for g in group)
+    return html_cur, restored
+
+
+def enforce(system: str, prompt: str, html_out: str, source_text: str, llm, retries: int = 1, log=None) -> tuple:
+    """Edit-mode gate: repair the output, ask the model to restore left-out sentences (up to `retries` times), repair again.
+       llm(system, prompt) -> (html, slug).  Returns (html, result, held, info)."""
+    say = (lambda m: log.info(m)) if log else (lambda m: None)
+    cur, stats = repair(source_text, html_out)
+    cur, put_back = restore_omitted(source_text, cur)
+    stats["omitted_restored"] = len(put_back)
+    r = check(source_text, cur)
+    info = {"repair": stats, "retries": 0, "restored_omitted": put_back}
+    say(f"  edit mode: repaired {stats['restored']} reworded, removed {stats['removed']} invented sentence(s), "
+        f"{stats['blocks_removed']} block(s), put back {stats['omitted_restored']} left-out sentence(s); {r['omitted']} omitted, {r['new_prose']} new prose left")
+    tries = 0
+    while r["omitted"] and tries < retries:
+        tries += 1
+        miss = "\n".join("- " + s for s in r["detail"]["omitted"][:25])
+        p2 = (prompt + "\n\nYOUR PREVIOUS ANSWER (a page built from the source above):\n" + cur +
+              "\n\nPROBLEM: it left out these sentences that are in the SOURCE CONTENT:\n" + miss +
+              "\n\nReturn the complete corrected page. Put each missing sentence back word for word, in the place where it belongs in "
+              "the source order. Change nothing else, and add no new sentences. First line SLUG: ..., then the Gutenberg HTML.")
+        out2, _ = llm(system, p2)
+        if not out2:
+            break
+        cand, st2 = repair(source_text, out2)
+        r2 = check(source_text, cand)
+        info["retries"] = tries
+        say(f"  edit mode retry {tries}: omitted {r['omitted']} -> {r2['omitted']}, new prose {r['new_prose']} -> {r2['new_prose']}")
+        if (r2["omitted"] + r2["new_prose"]) <= (r["omitted"] + r["new_prose"]):
+            cur, r, info["repair"] = cand, r2, st2
+    held = r["severity"] == "HIGH" or r["omitted"] > 0 or r["new_prose"] > 0
+    return cur, r, held, info
 
 
 # ── re-check saved pages ─────────────────────────────────────────────────────

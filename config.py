@@ -352,3 +352,11 @@ PDF_EXTRACT_IMAGES_LOCAL = False  # True = upload images extracted from the pric
 STUB_MESSAGES = {
     "/living-options/floor-plans": "Floor plans are coming soon. In the meantime, call us or schedule a tour and we will gladly walk you through our apartments.",
 }
+
+
+# Page policy (decided 2026-12-17): pages are EDITED, not rewritten. The model only lays the source text out in blocks and
+# keeps every sentence word for word; code then repairs rewording and removes invented sentences, and a page that still
+# differs from its source (omitted/added text, changed numbers) is held back from posting. Blogs are unaffected.
+PAGE_MODE = "edit"              # "edit" | "rewrite" (the old free rewrite, warn-only gate)
+PAGE_EDIT_RETRIES = 0           # extra model calls to restore left-out sentences (code puts them back itself, so 0)
+PAGE_HOLD_ON_FIDELITY = True    # --post skips a page the gate still flags after repair; review data/06_fidelity/<slug>.json

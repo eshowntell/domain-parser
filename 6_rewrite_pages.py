@@ -118,10 +118,33 @@ A "[image link: ...]" marker is a link wrapped around an image: do not print the
 - Output the SLUG line first, then ONLY the Gutenberg block HTML"""
 
 
+EDIT_TASK = """Your task: you are a TYPESETTER, not a writer. Given source text and layout instructions, lay the source text \
+out as Gutenberg block HTML for a site page. The words are not yours to change."""
+
+EDIT_RULES = """EDIT RULES (the most important rules, they override anything else below)
+- Every sentence, list item and table cell on the page must be copied from the SOURCE CONTENT WORD FOR WORD, \
+including its numbers, names, spelling and punctuation. Copy; do not retype from memory.
+- Do NOT add anything: no introduction, transition, summary, conclusion, call to action, tagline or friendly sentence. \
+No new headings: use only heading text that is in the source or in EXISTING HEADINGS.
+- Do NOT remove sentences or facts. Do NOT reword, shorten, merge, split, reorder or "improve" anything. \
+(Text the source already marks with a [[FTJ_...]] token, and the lines the layout notes tell you to move, are the only exceptions.)
+- Your only freedom is LAYOUT: choose headings (from the source), paragraphs, lists, columns, tables, buttons and image \
+placement, as the layout hint and notes say. If in doubt, leave the text exactly as it is in a plain paragraph."""
+
+
 def build_system_prompt(theme_context: str = "") -> str:
+    base = SYSTEM_PROMPT_BASE
+    if getattr(config, "PAGE_MODE", "edit") == "edit":
+        i, j = base.index("Your task:"), base.index("TONE")
+        k = base.index("OUTPUT FORMAT")
+        base = base[:i] + EDIT_TASK + "\n\n" + EDIT_RULES + "\n\n" + base[k:]
+        base = base.replace("- Headings: H2 for each main section, H3 for sub-points inside a section. Never use H1.",
+                            "- Headings: H2 for a main section, H3 for a sub-point, using only heading text from the source. Never use H1.")
+        base = base.replace("- DO preserve all factual details exactly: addresses, phone numbers, room counts, pricing, staff names",
+                            "- Facts, numbers, phone numbers, addresses, names and prices stay exactly as in the source")
     if theme_context:
-        return SYSTEM_PROMPT_BASE + f"\n\nTHEME CONTEXT (reference only):\n{theme_context[:3000]}"
-    return SYSTEM_PROMPT_BASE
+        return base + f"\n\nTHEME CONTEXT (reference only):\n{theme_context[:3000]}"
+    return base
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -519,20 +542,32 @@ def main():
 
         prompt    = build_prompt(page, media_map)
         expected_text = page.get("body_text", "")      # approved edits already applied: the model should say only this
-        rewritten, suggested_slug = call_anthropic(system_prompt, prompt)
+        _w = expected_text.split()
+        if len(_w) > 3000:
+            expected_text = " ".join(_w[:3000])
+        edit_mode = getattr(config, "PAGE_MODE", "edit") == "edit"
+        _temp = 0.1 if edit_mode else None
+        rewritten, suggested_slug = call_anthropic(system_prompt, prompt, temperature=_temp)
 
         if not rewritten:
             log.error("  ✗ API returned nothing — skipping")
             failed += 1
             continue
 
-        # Fidelity gate (WARN-ONLY): did the model keep to the text it was given? See page_fidelity.py
+        # Fidelity gate: did the model keep to the text it was given? See page_fidelity.py
+        fidelity_held = False
         try:
             import page_fidelity
-            fidelity = page_fidelity.check(expected_text, rewritten)
+            if edit_mode:      # pages are edited: put the source's words back, drop invented sentences, ask for omitted ones
+                rewritten, fidelity, fidelity_held, _info = page_fidelity.enforce(
+                    system_prompt, prompt, rewritten, expected_text,
+                    lambda s, p_: call_anthropic(s, p_, temperature=0.1), retries=getattr(config, "PAGE_EDIT_RETRIES", 1), log=log)
+                fidelity["repair"] = _info
+            else:
+                fidelity = page_fidelity.check(expected_text, rewritten)
             page_fidelity.save(fallback_slug, fidelity)
             (log.warning if fidelity["severity"] in ("HIGH", "MEDIUM") else log.info)(
-                f"  fidelity {page_fidelity.summary_line(fidelity)}")
+                f"  fidelity {page_fidelity.summary_line(fidelity)}" + ("   -> HELD (will not be posted)" if fidelity_held else ""))
             fidelity_short = {k: v for k, v in fidelity.items() if k != "detail"}
         except Exception as e:                         # a gate bug must never stop a run
             log.warning(f"  fidelity check failed: {e}")
@@ -633,13 +668,17 @@ def main():
             "lint":              [f"{sev}:{code}" for sev, code, _ in lint_issues],
             "link_check":        link_check,
             "fidelity":          fidelity_short,
+            "fidelity_held":     fidelity_held,
+            "page_mode":         getattr(config, "PAGE_MODE", "edit"),
         }
 
         saved_path = save_result(result)
         log.info(f"  Saved → {saved_path}")
         ok += 1
 
-        if not dry_run:
+        if not dry_run and fidelity_held and getattr(config, "PAGE_HOLD_ON_FIDELITY", True):
+            log.warning("  HELD: the page still differs from its source text; not posted. See data/06_fidelity/" + fallback_slug + ".json")
+        elif not dry_run:
             post_id = post_to_new_site(page, rewritten, parent_id)
             if post_id:
                 result["post_id"]   = post_id
