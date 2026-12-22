@@ -379,10 +379,23 @@ def load_kept_blogs() -> list[dict]:
             content[x["url"].rstrip("/")] = x
     except Exception:
         pass
+    # Your edited blog list (output/07_blog_list.csv): a post you removed from it is skipped, and a category you filled in wins
+    chosen: dict = {}
+    list_f = os.path.join(config.BASE_DIR, "output", "07_blog_list.csv")
+    if os.path.exists(list_f):
+        with open(list_f, encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                u = (r.get("old_url") or "").strip().rstrip("/")
+                if u:
+                    cat_col = next((k for k in r if k.startswith("category")), "")
+                    chosen[u] = {"category": (r.get(cat_col) or "").strip(), "group": (r.get("group (you fill in)") or "").strip()}
+        log.info(f"  Blog list: {len(chosen)} posts in output/07_blog_list.csv (posts not in it are skipped)")
     pages = []
     with open(dec_f, encoding="utf-8-sig", newline="") as f:
         for r in csv.DictReader(f):
             url = (r.get("URL") or "").strip().rstrip("/")
+            if chosen and url not in chosen:
+                continue
             path = urlparse(url).path
             if (r.get("Decision") or "").strip().lower() != "keep" or not (path.startswith("/blog/") or path.startswith("/news/")):
                 continue
@@ -393,7 +406,8 @@ def load_kept_blogs() -> list[dict]:
             title = (rm.get("title") or r.get("Title") or c.get("title") or "").strip()
             pages.append({
                 "url": url, "title": title, "new_title": title, "new_slug": slug, "target_path": new_path,
-                "category": "", "body_text": "", "headings": "", "image_urls": [], "video_urls": [],
+                "category": chosen.get(url, {}).get("category", ""), "group": chosen.get(url, {}).get("group", ""),
+                "body_text": "", "headings": "", "image_urls": [], "video_urls": [],
                 "created": c.get("date_created", ""), "modified": c.get("date_modified", ""),
                 "note": (rm.get("note") or "").strip(), "type": "post",
             })

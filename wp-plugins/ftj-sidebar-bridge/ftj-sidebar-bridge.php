@@ -324,3 +324,22 @@ add_action( 'loop_start', function () { $GLOBALS['ftj_in_post_hero'] = false; } 
 add_filter( 'post_thumbnail_id', function ( $id ) {
 	return ! empty( $GLOBALS['ftj_in_post_hero'] ) ? 0 : $id;
 } );
+
+/**
+ * Previous / Next post buttons at the top of the blog sidebar (single posts only). "Previous" is the older post, as in the
+ * theme's own links under the post. Turn off with   add_filter( 'ftj_sidebar_bridge_post_nav', '__return_false' );
+ */
+add_action( 'dynamic_sidebar_before', function ( $index ) {
+	if ( 'blog-sidebar' !== $index || ! is_singular( 'post' ) || ! apply_filters( 'ftj_sidebar_bridge_post_nav', true ) ) { return; }
+	$prev = get_previous_post();
+	$next = get_next_post();
+	if ( ! $prev && ! $next ) { return; }
+	echo '<div class="wp-block-buttons ftj-post-nav" style="display:flex;gap:10px;margin:0 0 24px;flex-wrap:wrap">';
+	if ( $prev ) {
+		echo '<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="' . esc_url( get_permalink( $prev ) ) . '" title="' . esc_attr( get_the_title( $prev ) ) . '">&larr; Previous</a></div>';
+	}
+	if ( $next ) {
+		echo '<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="' . esc_url( get_permalink( $next ) ) . '" title="' . esc_attr( get_the_title( $next ) ) . '">Next &rarr;</a></div>';
+	}
+	echo '</div>';
+} );
