@@ -360,5 +360,11 @@ STUB_MESSAGES = {
 # differs from its source (omitted/added text, changed numbers) is held back from posting. Blogs are unaffected.
 PAGE_MODE = "edit"              # "edit" | "rewrite" (the old free rewrite, warn-only gate)
 PAGE_EDIT_RETRIES = 0           # extra model calls to restore left-out sentences (code puts them back itself, so 0)
+PAGE_MAX_TOKENS = 8192             # output cap for an edited page (4096 cut long pages off mid-list; 8192 is DeepSeek's maximum). A cut-off answer is detected and the page is held.
+PAGE_GALLERY_FROM = {                # old page path -> old page whose photo album this page should show
+    "/living-options/skilled-nursing/ftj-care-center": "/availability-and-videos/skilled-nursing",
+}
+PARAGRAPH_MAX_SENTENCES = 4        # a paragraph longer than this is split into equal paragraphs (layout only); 0 = off
+VIDEO_LABEL_MAX = 28               # a video button label longer than this is shortened ("View X Common Area Video" -> "X Video")
 PAGE_REVIEW_BLOCK = True           # a "REVIEW ONLY" block at the bottom lists the sentences the code put back (hidden from visitors by the plugin)
 PAGE_HOLD_ON_FIDELITY = True    # --post skips a page the gate still flags after repair; review data/06_fidelity/<slug>.json

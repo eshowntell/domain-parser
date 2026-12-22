@@ -119,6 +119,9 @@ add_action( 'wp_footer', function () {
 .ftj-sbs>figure.wp-block-image img{display:block;width:auto;max-width:100%;height:auto}
 .content-info-wrap>.content-info>figure.wp-block-image{display:flex;justify-content:center;margin-left:auto;margin-right:auto}
 .content-info-wrap>.content-info>figure.wp-block-image img{width:auto;max-width:100%;height:auto}
+.content-info-wrap>.content-info>figure.wp-block-image,#ftj-flow-tail>figure.wp-block-image{margin-bottom:1.5em}
+.page .wp-block-columns:has(>.wp-block-column>figure.wp-block-image:first-child)>.wp-block-column>figure.wp-block-image{margin:0 0 .6em;width:auto}   /* cards (staff, people): one picture size */
+.page .wp-block-columns:has(>.wp-block-column>figure.wp-block-image:first-child)>.wp-block-column>figure.wp-block-image img{width:140px !important;height:175px !important;max-width:100%;object-fit:cover;object-position:center top;border-radius:4px}   /* same space under a picture as between paragraphs */
 @media(max-width:900px){.ftj-sbs{display:block}.ftj-sbs>figure.wp-block-image{max-width:100%}}
 </style>
 <script>
@@ -202,6 +205,8 @@ add_action( 'wp_footer', function () {
 				for ( i = 0; i < kids.length; i++ ) {
 					if ( kids[ i ].getBoundingClientRect().bottom > limit + 60 ) { cut = i; break; }
 				}
+				if ( cut > 0 && cut < kids.length - 1 && kids[ cut ].classList.contains( 'wp-block-columns' ) &&
+					limit - kids[ cut - 1 ].getBoundingClientRect().bottom > 120 ) { cut++; }                 // a row of cards cannot be split: it fills the gap beside the sidebar instead of leaving it empty
 				var listSplit = null;
 				if ( cut > 0 && /^(UL|OL)$/.test( kids[ cut ].tagName ) ) {                                   // a list that runs past the sidebar: first items stay beside it, the rest continue full width
 					var lis = Array.prototype.slice.call( kids[ cut ].children ), keep = 0;

@@ -544,6 +544,12 @@ def main():
         for u in disc_content:
             if u not in page.get("image_urls", []):
                 page.setdefault("image_urls", []).append(u)
+        _gsrc = getattr(config, "PAGE_GALLERY_FROM", {}).get(urlparse(url).path.rstrip("/"))
+        if _gsrc:                                  # this page shows the album of another old page (the live site's page has more photos)
+            _c2, _g2 = page_discovered_images(config.SITE_URL.rstrip("/") + _gsrc)
+            if _g2 or _c2:
+                disc_gallery = _g2 or _c2
+                log.info(f"  Photo gallery taken from {_gsrc}")
         gallery_html, n_gallery = gallery_block(disc_gallery, media_map)
         if n_gallery:
             page["gallery_note"] = n_gallery
@@ -556,7 +562,14 @@ def main():
             expected_text = " ".join(_w[:3000])
         edit_mode = getattr(config, "PAGE_MODE", "edit") == "edit"
         _temp = 0.1 if edit_mode else None
-        rewritten, suggested_slug = call_anthropic(system_prompt, prompt, temperature=_temp)
+        rewritten, suggested_slug = call_anthropic(system_prompt, prompt, temperature=_temp,
+                                                   max_tokens=(getattr(config, "PAGE_MAX_TOKENS", 8192) if edit_mode else None))
+        truncated = []
+        if edit_mode and rewritten:
+            import page_fidelity as _pfb
+            truncated = _pfb.balance_problems(rewritten)
+            if truncated:
+                log.error("  ✗ the model's answer is cut off or its markup is broken (" + "; ".join(truncated[:3]) + ") - page will be HELD")
 
         if not rewritten:
             log.error("  ✗ API returned nothing — skipping")
@@ -571,7 +584,7 @@ def main():
             if edit_mode:      # pages are edited: put the source's words back, drop invented sentences, ask for omitted ones
                 rewritten, fidelity, fidelity_held, _info = page_fidelity.enforce(
                     system_prompt, prompt, rewritten, expected_text,
-                    lambda s, p_: call_anthropic(s, p_, temperature=0.1), retries=getattr(config, "PAGE_EDIT_RETRIES", 1), log=log)
+                    lambda s, p_: call_anthropic(s, p_, temperature=0.1, max_tokens=getattr(config, "PAGE_MAX_TOKENS", 8192)), retries=getattr(config, "PAGE_EDIT_RETRIES", 1), log=log)
                 fidelity["repair"] = _info
                 review_sentences = list(_info.get("restored_omitted", []))
             else:
@@ -580,6 +593,9 @@ def main():
             (log.warning if fidelity["severity"] in ("HIGH", "MEDIUM") else log.info)(
                 f"  fidelity {page_fidelity.summary_line(fidelity)}" + ("   -> HELD (will not be posted)" if fidelity_held else ""))
             fidelity_short = {k: v for k, v in fidelity.items() if k != "detail"}
+            if truncated:
+                fidelity_held = True
+                fidelity_short["truncated"] = truncated
         except Exception as e:                         # a gate bug must never stop a run
             log.warning(f"  fidelity check failed: {e}")
             fidelity_short = {}
@@ -641,12 +657,23 @@ def main():
         for h in link_check["extra"]:
             log.info(f"    link not in the source (money-edit button, or the model added it): {h[:90]}")
 
+        rewritten, vid_changed = sidebar_layout.shorten_video_buttons(rewritten, getattr(config, "VIDEO_LABEL_MAX", 28))
+        for v in vid_changed:
+            log.info(f"  Video button label shortened: {v}")
+        if getattr(config, "PARAGRAPH_MAX_SENTENCES", 0):
+            rewritten, n_split = sidebar_layout.split_long_paragraphs(rewritten, config.PARAGRAPH_MAX_SENTENCES)
+            if n_split:
+                log.info(f"  Long paragraphs split (over {config.PARAGRAPH_MAX_SENTENCES} sentences): {n_split}")
+
         from rewrite_utils import swap_alpha_images
         rewritten, swapped, unresolved = swap_alpha_images(rewritten, media_map)
         if swapped:
             log.info(f"  Resized/thumbnail image URLs resolved to uploads: {len(swapped)}")
         for u in unresolved:
             log.warning(f"    image still on alpha.local (not in the media library): {u}")
+        rewritten, n_dup_img = sidebar_layout.dedupe_gallery_images(rewritten)
+        if n_dup_img:
+            log.info(f"  Photos already in the album removed from the body: {n_dup_img}")
 
         if review_sentences and getattr(config, "PAGE_REVIEW_BLOCK", True):
             import html as _html

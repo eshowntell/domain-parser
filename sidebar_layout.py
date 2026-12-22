@@ -163,6 +163,117 @@ def _button_children(markup: str, b: dict) -> tuple[int, int, list]:
         k["end"] += open_end
     return open_end, div_end, kids
 
+# ── Paragraph length and video button labels (layout only: no word of the source is changed except a video label) ───
+_INLINE = ("a", "strong", "em", "b", "i", "span", "mark", "u", "sup", "sub")
+_ABBR = {"dr", "mr", "mrs", "ms", "st", "apt", "no", "vs", "etc", "jr", "sr", "inc", "ft", "sq", "approx", "fig", "mt",
+         "e.g", "i.e", "a.m", "p.m", "u.s", "ave", "blvd", "dept", "est"}
+
+
+def _balanced(fragment: str) -> bool:
+    """True when the fragment closes every inline tag it opens (so it can stand as its own paragraph)."""
+    for t in _INLINE:
+        if len(re.findall(rf"<{t}[\s>]", fragment)) != len(re.findall(rf"</{t}>", fragment)):
+            return False
+    return fragment.rfind("<") <= fragment.rfind(">")
+
+
+def sentences_html(inner: str) -> list:
+    """Split the inside of a <p> into sentences without cutting a link/emphasis in two or splitting on 'Dr.', 'Apt.', 'a.m.'."""
+    cuts, last = [], 0
+    for m in re.finditer(r"([.!?]+[\"”’)]*)(\s+)(?=[\"“(\u2018]?[A-Z0-9])", inner):
+        left = inner[last:m.end(1)]
+        whole = inner[:m.end(1)]
+        if not _balanced(left) or whole.rfind("<") > whole.rfind(">"):
+            continue
+        word = re.sub(r"<[^>]+>", "", left).split()[-1] if re.sub(r"<[^>]+>", "", left).split() else ""
+        w = word.rstrip('.!?"”’)').lower()
+        if m.group(1)[0] == "." and (w in _ABBR or (len(w) == 1 and w.isalpha()) or re.fullmatch(r"\d+", w) and len(w) < 3 and False):
+            continue
+        cuts.append((m.end(1), m.end(2)))
+        last = m.end(2)
+    out, pos = [], 0
+    for a, b in cuts:
+        out.append(inner[pos:a])
+        pos = b
+    out.append(inner[pos:])
+    return [x for x in out if x.strip()]
+
+
+def split_long_paragraphs(markup: str, max_sentences: int = 4) -> tuple[str, int]:
+    """A paragraph of more than max_sentences sentences becomes several paragraphs of about equal length. Words are untouched.
+       Paragraphs inside the review-only block are left alone."""
+    head, sep, tail = markup.partition('<!-- wp:group {"className":"ftj-review-note"}')
+    n_split = 0
+
+    def fix(m):
+        nonlocal n_split
+        pattrs, inner = m.group(2), m.group(3)
+        if "<!-- wp:" in inner or "<p" in inner:
+            return m.group(0)
+        sents = sentences_html(inner)
+        if len(sents) <= max_sentences:
+            return m.group(0)
+        k = -(-len(sents) // max_sentences)
+        size = -(-len(sents) // k)
+        groups = [" ".join(sents[i:i + size]) for i in range(0, len(sents), size)]
+        n_split += 1
+        return "\n\n".join(f"<!-- wp:paragraph{m.group(1)}-->\n<p{pattrs}>{g}</p>\n<!-- /wp:paragraph -->" for g in groups)
+
+    head = re.sub(r"<!-- wp:paragraph((?:\s+\{[^>]*\})?\s*)-->\s*<p((?:\s[^>]*)?)>(.*?)</p>\s*<!-- /wp:paragraph -->", fix, head, flags=re.S)
+    return head + sep + tail, n_split
+
+
+_VIDEO_HOSTS = ("youtube.com", "youtu.be", "vimeo.com")
+
+
+def shorten_video_buttons(markup: str, max_len: int = 28) -> tuple[str, list]:
+    """A video button label longer than max_len loses its leading 'View/Watch/See' and the words 'Common Area'; if it is still
+       too long it becomes 'Watch the Video'. Returns (markup, ["old -> new", ...])."""
+    changed = []
+
+    def fix(m):
+        href, label = m.group(2), m.group(4)
+        plain = re.sub(r"<[^>]+>", "", label).strip()
+        if "<" in label or not (any(h in href.lower() for h in _VIDEO_HOSTS) or "video" in plain.lower()) or len(plain) <= max_len:
+            return m.group(0)
+        new = re.sub(r"^(view|watch|see)\s+(the\s+)?", "", plain, flags=re.I)
+        new = re.sub(r"\bcommon\s+area\b\s*", "", new, flags=re.I).strip()
+        new = (new[:1].upper() + new[1:]) if new else new
+        if not new or len(new) > max_len:
+            new = "Watch the Video"
+        changed.append(f"{plain} -> {new}")
+        return m.group(1) + m.group(2) + m.group(3) + new + "</a>"
+
+    out = re.sub(r'(<a\b[^>]*?href=")([^"]*)("[^>]*wp-block-button__link[^>]*>|[^>]*>)([^<]*(?:<[^/][^>]*>[^<]*)*?)</a>',
+                 lambda m: fix(m) if "wp-block-button__link" in m.group(0)[:m.group(0).find(">") + 1] else m.group(0), markup, flags=re.S)
+    return out, changed
+
+
+
+def dedupe_gallery_images(markup: str) -> tuple[str, int]:
+    """A photo that is already in the album is not repeated as its own image block in the body. The page's first image (the
+       hero) and anything inside a sidebar block stay. Returns (markup, number removed)."""
+    gal = set()
+    for g in re.findall(r"<!-- wp:gallery.*?<!-- /wp:gallery -->", markup, flags=re.S):
+        gal.update(re.findall(r'<img[^>]*\bsrc="([^"]+)"', g))
+    if not gal:
+        return markup, 0
+    blocks = _top_level(markup)
+    first_img = next((i for i, b in enumerate(blocks) if b["name"] == "image"), None)
+    drop = []
+    for i, b in enumerate(blocks):
+        if b["name"] in ("ftj/sidebar-content", "gallery", "buttons", "heading", "paragraph", "list") or i == first_img:
+            continue
+        chunk = markup[b["start"]:b["end"]]
+        srcs = re.findall(r'<img[^>]*\bsrc="([^"]+)"', chunk)
+        text = re.sub(r"<!--.*?-->|<[^>]+>|\s+", "", chunk, flags=re.S)
+        if srcs and not text and all(u in gal for u in srcs):          # a picture, or a grid of pictures with no words: all of it is in the album
+            drop.append((b["start"], b["end"]))
+    out = markup
+    for s_, e_ in sorted(drop, reverse=True):
+        out = out[:s_] + out[e_:]
+    return re.sub(r"\n{3,}", "\n\n", out), len(drop)
+
 
 def consolidate_buttons(markup: str) -> tuple[str, list]:
     """1) Any button whose text is in config.SIDEBAR_BUTTON_TEXTS (default "Schedule a Tour") is taken out of the
@@ -195,7 +306,7 @@ def consolidate_buttons(markup: str) -> tuple[str, list]:
             continue
         _, _, kids = _button_children(markup, b)
         kids = [k for k in kids if k["name"] == "button"]
-        lone_top = (i == first_content and len(kids) == 1)
+        lone_top = (i == first_content)                       # the group that opens the page (any size) joins the sidebar
         picked = [k for k in kids if lone_top or i in cta or any(t in _text(markup, k) for t in texts)]
         if i in cta and picked:
             for n in cta[i]:

@@ -428,7 +428,12 @@ def restore_omitted(source_text: str, html_in: str) -> tuple:
         else:
             end, tag = anchor[0], anchor[1]
             if tag == "summary":
-                pos, ins = end, "\n" + text
+                lo = html_cur.rfind("<!-- wp:details", 0, end)
+                lc = html_cur.find("<!-- /wp:details -->", lo) if lo >= 0 else -1
+                if starts_q and lc >= end:              # the left-out thing is a new question: it goes after this item, not inside it
+                    pos, ins = lc + len("<!-- /wp:details -->"), "\n\n" + text
+                else:                                    # left-out answers belong right under their question
+                    pos, ins = end, "\n" + text
             else:
                 lo = html_cur.rfind("<!-- wp:details", 0, end)
                 lc = html_cur.find("<!-- /wp:details -->", lo) if lo >= 0 else -1
@@ -516,3 +521,19 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def balance_problems(html: str) -> list:
+    """A model answer that was cut off (output limit) or broke its markup: block comments or tags that do not pair up.
+       Returns a list of short problem descriptions (empty = fine)."""
+    out = []
+    opens = len(re.findall(r"<!-- wp:[\w/-]+(?:\s+\{.*?\})?\s*-->", html or "", flags=re.S))
+    closes = len(re.findall(r"<!-- /wp:", html or ""))
+    selfc = len(re.findall(r"<!-- wp:[\w/-]+(?:\s+\{.*?\})?\s*/-->", html or "", flags=re.S))
+    if opens - selfc != closes:
+        out.append(f"blocks: {opens - selfc} opened, {closes} closed")
+    for t in ("div", "figure", "ul", "ol", "li", "a", "blockquote", "details", "table", "p"):
+        o, c = len(re.findall(rf"<{t}[\s>]", html or "")), len(re.findall(rf"</{t}>", html or ""))
+        if o != c:
+            out.append(f"<{t}>: {o} opened, {c} closed")
+    return out
