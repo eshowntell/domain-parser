@@ -230,6 +230,12 @@ def finish_blog(rewritten: str, page: dict, src_links: list | None, body_text: s
             log.info(f"  Long paragraphs split (over {config.PARAGRAPH_MAX_SENTENCES} sentences): {n_split}")
     rewritten, _x = sidebar_layout.strip_stray_x(rewritten)
 
+    # The first photo is the post's featured image (blog index cards). Blog posts use the theme's default hero banner, so the
+    # photo stays in the body where the model put it.
+    m_img = re.search(r"wp-image-(\d+)", rewritten)
+    if m_img:
+        info["featured_id"] = int(m_img.group(1))
+
     # fact check, warn-only (a blog may be reworded; a number, price, phone or e-mail that changes is what to look at)
     try:
         r = page_fidelity.check(body_text, rewritten)
@@ -314,9 +320,8 @@ def post_to_new_site(page: dict, rewritten_html: str) -> int | None:
     }
     if original_date:
         payload["date"] = original_date
-    m_img = re.search(r"wp-image-(\d+)", rewritten_html)       # the first photo is the post's featured image (the blog index uses it)
-    if m_img:
-        payload["featured_media"] = int(m_img.group(1))
+    if page.get("featured_id"):                                  # the first photo is the post's featured image (hero + blog index card)
+        payload["featured_media"] = int(page["featured_id"])
 
     auth = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
     try:
@@ -617,6 +622,7 @@ def main():
 
         body_src = (live_content or {}).get("body_text") or page.get("body_text", "")
         rewritten, fin = finish_blog(rewritten, page, (live_content or {}).get("links"), body_src, media_map)
+        page["featured_id"] = fin.get("featured_id")
         if not page.get("category"):
             page["category"] = classify_category(title, body_src)
             log.info(f"  Category: {page['category']}")

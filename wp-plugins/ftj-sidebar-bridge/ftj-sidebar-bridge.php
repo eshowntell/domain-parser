@@ -102,7 +102,9 @@ add_action( 'wp_footer', function () {
 	if ( ! $flow && ! $sbs ) { return; }
 	?>
 <style>
-.page .content-info-wrap>aside{box-sizing:border-box;background:#efecdb;border-radius:20px;padding:26px 24px 24px}
+.page .content-info-wrap>aside,.single .content-info-wrap>aside{box-sizing:border-box;background:#efecdb;border-radius:20px;padding:26px 24px 24px}
+.single .content-info-wrap>aside .widget-title,.single .content-info-wrap>aside h2,.single .content-info-wrap>aside h3{font-size:1.5rem}
+.single .entry.news>figure.img{display:none}
 .ftj-price-box{background:#f9f7ea;border:1px solid #d9d4b0;border-radius:12px;padding:20px 24px;margin:0 0 20px}.ftj-price-box>*:last-child{margin-bottom:0}
 .ftj-price-table td,.ftj-price-table th,.wp-block-media-text__content table td,.wp-block-media-text__content table th{padding:.3em 1.4em .3em 0;border:0;vertical-align:top}
 .ftj-price-table td:first-child,.ftj-price-table th:first-child{white-space:nowrap}
@@ -304,3 +306,21 @@ add_filter( 'render_block', function ( $content, $block ) {
 	}
 	return $content;
 }, 10, 2 );
+
+/**
+ * Blog posts use the theme's default hero banner (Theme options -> Default Hero), not the post's own photo. The site has no
+ * blog page set, so the theme's hero code asks for "the blog page's featured image" and gets the current post's instead; the
+ * photos are mostly ~600px wide and look soft stretched across the banner. The post's photo stays its featured image for the
+ * blog index cards (and shows in the body of the post). Only the hero partial is affected: the flag is on from the moment the
+ * hero template part loads until the post loop starts.
+ * Turn off with   add_filter( 'ftj_sidebar_bridge_default_post_hero', '__return_false' );
+ */
+add_action( 'get_template_part_partials/pod', function ( $slug, $name ) {
+	if ( 'hero' === $name && is_singular( 'post' ) && apply_filters( 'ftj_sidebar_bridge_default_post_hero', true ) ) {
+		$GLOBALS['ftj_in_post_hero'] = true;
+	}
+}, 10, 2 );
+add_action( 'loop_start', function () { $GLOBALS['ftj_in_post_hero'] = false; } );
+add_filter( 'post_thumbnail_id', function ( $id ) {
+	return ! empty( $GLOBALS['ftj_in_post_hero'] ) ? 0 : $id;
+} );
