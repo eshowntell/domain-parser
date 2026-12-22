@@ -504,6 +504,15 @@ def main():
             else:
                 log.warning(f"  Could not fetch {url} — content will be sparse")
 
+        if getattr(config, "PAGE_MODE", "edit") == "edit" and page.get("body_text"):
+            import page_fidelity as _pf
+            page["body_text"] = _pf.strip_chrome_prefix(page["body_text"])    # old <title>, skip link, hero captions
+
+        if not (page.get("body_text") or "").strip():     # nothing to edit (old site unreachable?): never write a page from nothing
+            log.error("  ✗ no source text for this page (is alpha.local running?) - skipped")
+            failed += 1
+            continue
+
         # Ensure parent chain exists on WP before posting this page
         parent_id = ensure_parent_chain(url, dry_run, page.get("target_path", ""))
 
@@ -556,6 +565,7 @@ def main():
 
         # Fidelity gate: did the model keep to the text it was given? See page_fidelity.py
         fidelity_held = False
+        review_sentences = []
         try:
             import page_fidelity
             if edit_mode:      # pages are edited: put the source's words back, drop invented sentences, ask for omitted ones
@@ -563,6 +573,7 @@ def main():
                     system_prompt, prompt, rewritten, expected_text,
                     lambda s, p_: call_anthropic(s, p_, temperature=0.1), retries=getattr(config, "PAGE_EDIT_RETRIES", 1), log=log)
                 fidelity["repair"] = _info
+                review_sentences = list(_info.get("restored_omitted", []))
             else:
                 fidelity = page_fidelity.check(expected_text, rewritten)
             page_fidelity.save(fallback_slug, fidelity)
@@ -636,6 +647,17 @@ def main():
             log.info(f"  Resized/thumbnail image URLs resolved to uploads: {len(swapped)}")
         for u in unresolved:
             log.warning(f"    image still on alpha.local (not in the media library): {u}")
+
+        if review_sentences and getattr(config, "PAGE_REVIEW_BLOCK", True):
+            import html as _html
+            items = "".join(f"<!-- wp:list-item --><li>{_html.escape(s)}</li><!-- /wp:list-item -->" for s in review_sentences)
+            rewritten = rewritten.rstrip() + (
+                '\n\n<!-- wp:group {"className":"ftj-review-note"} -->\n<div class="wp-block-group ftj-review-note">'
+                '<!-- wp:heading {"level":3} --><h3 class="wp-block-heading">REVIEW ONLY: sentences the model left out and the code put back</h3><!-- /wp:heading -->'
+                '<!-- wp:paragraph --><p>Each one is in the source text. Their placement above is a best guess: search the page for the start of a sentence to check where it landed. '
+                'Visitors who are not logged in do not see this block; delete it when you are done.</p><!-- /wp:paragraph -->'
+                f'<!-- wp:list --><ul class="wp-block-list">{items}</ul><!-- /wp:list --></div><!-- /wp:group -->')
+            log.info(f"  Review block added: {len(review_sentences)} put-back sentence(s) listed at the bottom")
 
         new_slug = suggested_slug or fallback_slug
         if page.get("target_path"):          # a set target path pins the slug: its last segment

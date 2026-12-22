@@ -293,6 +293,7 @@ SIDEBAR_LAST_IMAGES = ["best-in-senior-living"]
 # Buttons with this text always go to the sidebar (joining its other buttons, or at the top of it if it has none).
 # A lone button that opens a page is moved there too. See sidebar_layout.consolidate_buttons.
 SIDEBAR_BUTTON_TEXTS = ["schedule a tour"]
+LINK_STRIP_DISMISSED = True         # links to pages the prep phase dismissed (and the new site will not have) are removed; link-only list items go with them
 LINK_STRIP_PATHS = ["/pnsws-payment"]   # dead pages: a link to any of these paths is removed in the rewrite (text kept). Add more here.
 LINK_STRIP_DROPPED_PDFS = True   # links to PDFs marked Drop in ftj_pdf_decisions.csv are removed (text kept) in the rewrite
 LINK_REPAIR = True   # links the rewrite dropped are added back as a "Related links" list (and logged); False = log only
@@ -359,4 +360,5 @@ STUB_MESSAGES = {
 # differs from its source (omitted/added text, changed numbers) is held back from posting. Blogs are unaffected.
 PAGE_MODE = "edit"              # "edit" | "rewrite" (the old free rewrite, warn-only gate)
 PAGE_EDIT_RETRIES = 0           # extra model calls to restore left-out sentences (code puts them back itself, so 0)
+PAGE_REVIEW_BLOCK = True           # a "REVIEW ONLY" block at the bottom lists the sentences the code put back (hidden from visitors by the plugin)
 PAGE_HOLD_ON_FIDELITY = True    # --post skips a page the gate still flags after repair; review data/06_fidelity/<slug>.json

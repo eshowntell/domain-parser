@@ -254,3 +254,12 @@ add_action( 'wp_footer', function () {
 </script>
 	<?php
 } );
+
+/* Review-only block (written by the page pipeline): editors see it, visitors never do. */
+add_filter( 'render_block', function ( $content, $block ) {
+	$class = isset( $block['attrs']['className'] ) ? (string) $block['attrs']['className'] : '';
+	if ( false !== strpos( $class, 'ftj-review-note' ) && ! current_user_can( 'edit_pages' ) ) {
+		return '';
+	}
+	return $content;
+}, 10, 2 );

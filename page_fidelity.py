@@ -85,9 +85,26 @@ def _sentences(text: str) -> list:
 _NOISE = re.compile(r"(namespace error|parser error|xmlParse|Entity '|StartTag:|Premature end|^\s*\^\s*$|\.php on line)", re.I)
 
 
-def clean_source(text: str) -> tuple:
+def strip_chrome_prefix(text: str) -> str:
+    """The extract of an old page starts with its <title>, the skip link and the hero slider captions, up to the first
+       'Schedule a Tour' button label. None of that is page content: drop it."""
+    m = re.search(r"Skip to content\s+Accessibility tools", (text or "")[:700])
+    if not m:
+        return text or ""
+    j = text.find("Schedule a Tour", m.end())
+    return text[(j + len("Schedule a Tour")) if 0 <= j - m.end() <= 900 else m.end():].lstrip()
+
+
+def clean_source(text: str, drop_link_runs: bool = True, strip_http_links: bool = False) -> tuple:
     """The source as plain words: tokens, link addresses and pasted error output removed. -> (text, noise_lines)"""
-    t = re.sub(r"\[\[FTJ_[A-Z]+\|[^\]]*\]\]", " ", text or "")           # button / widget tokens
+    t = strip_chrome_prefix(text or "")
+    if strip_http_links:                                                    # for the fact check: a web link's label is not a fact (the link check covers links)
+        t = re.sub(r"\[\[image link:[^\]]*\]\]\(https?://[^)]*\)|\[[^\]]*\]\(https?://[^)]*\)", " ", t)
+    if drop_link_runs:
+        t = re.sub(r"(?:\[[^\]]+\]\([^)]*\)\s*){3,}", "\n", t)                 # a run of 3+ links (a related-posts roll, a resource list): the link check covers those
+    t = re.sub(r"\bImage \d+ of \d+\b", " ", t)                              # slider counters
+    t = re.sub(r"\bSchedule a Tour\b(?=\s+[A-Z]|\s*$)", "\n", t)               # the button label, not a sentence
+    t = re.sub(r"\[\[FTJ_[A-Z]+\|[^\]]*\]\]", " ", t)           # button / widget tokens
     t = re.sub(r"\{\{[^}]*\}\}", " ", t)
     t = re.sub(r"<[^>]+>", " ", t)                                          # raw html in an edit's replacement text
     t = re.sub(r"\b\w*_shortcode_\d+_placeholder\b", " ", t)                # gallery/shortcode placeholders from the extract
@@ -121,12 +138,19 @@ def output_units(html_in: str) -> dict:
     for h in soup.find_all(re.compile(r"^h[1-6]$")):
         headings.append(_norm(h.get_text(" ", strip=True)))
         h.decompose()
-    text = []
+    text, linktext = [], []
     for el in soup.find_all(["p", "li", "td", "th", "figcaption", "blockquote", "summary", "dt", "dd"]):
         if el.find(["p", "li", "td", "th"]):          # container: its children are counted
             continue
+        if el.find("a"):                               # an item that is only links (related posts, resources): the link check covers it
+            rest = el.get_text(" ", strip=True)
+            for a in el.find_all("a"):
+                rest = rest.replace(a.get_text(" ", strip=True), " ")
+            if len(_words(rest)) < 2:
+                linktext.append(el.get_text(" ", strip=True))      # still counted for numbers / e-mails / phones
+                continue
         text.extend(_sentences(el.get_text(" ", strip=True)))
-    return {"text": text, "headings": headings, "buttons": buttons}
+    return {"text": text, "headings": headings, "buttons": buttons, "linktext": linktext}
 
 
 def facts(text: str) -> dict:
@@ -153,13 +177,16 @@ def _caps(sentences: list) -> set:
 
 def _ignorable(s: str, w: list) -> bool:
     """A source line that is not a sentence to keep: a run of captions / labels (12+ words, no closing punctuation)."""
-    if re.search(r"\bRelated Articles\b", s):                                # the old blog-roll widget's heading + titles
+    if re.search(r"\s[xX]$", s) or re.search(r"\bRelated Articles\b", s):                                # the old blog-roll widget's heading + titles
         return True
     return len(w) >= 12 and not re.search(r"[.!?][\"')]*$", s)
 
 
 # ── the check ────────────────────────────────────────────────────────────────
 def check(source_text: str, output_html: str) -> dict:
+    facts_text = clean_source(source_text, drop_link_runs=False, strip_http_links=True)[0]   # facts: numbers, phones, e-mails (not web-link labels)
+    facts_all = facts_text                                  # a number anywhere in the source is not "new" if the page keeps it
+    facts_text = " ".join(u for u in _sentences(facts_text) if not _ignorable(u, _words(u)))   # but caption runs / widget lists the page may drop are not "lost"
     source_text, noise = clean_source(source_text)
     src_s = _sentences(source_text)
     out = output_units(output_html)
@@ -192,10 +219,13 @@ def check(source_text: str, output_html: str) -> dict:
         if _cover(w, out_g) < NEW_NGRAM:
             omitted.append(s)
 
-    fs, fo = facts(source_text), facts(" ".join(out_text + out["buttons"]))
+    no_web_links = re.sub(r'<a\s[^>]*href="https?://[^"]*"[^>]*>.*?</a>', " ", output_html or "", flags=re.S)
+    nw = output_units(no_web_links)
+    out_fact_text = " ".join(nw["text"] + nw["headings"] + nw["linktext"])      # mailto:/tel: link-only items stay in (staff e-mails, phones)
+    fs, fo, fa = facts(facts_text), facts(out_fact_text), facts(facts_all)
     delta = {}
     for k in ("money", "phones", "emails", "numbers"):
-        delta[f"new_{k}"] = sorted(fo[k] - fs[k])
+        delta[f"new_{k}"] = sorted(fo[k] - fa[k])
         delta[f"lost_{k}"] = sorted(fs[k] - fo[k])
     src_caps_l = {w.strip("'").lower() for w in re.findall(r"[A-Za-z']+", _norm(source_text))}
     new_names = sorted(w for w in _caps(out_text) if w.lower() not in src_caps_l)
@@ -309,7 +339,18 @@ def repair(source_text: str, html_in: str) -> tuple:
             return "<!--ftj-remove-->" if tag == "p" else (open_t + close_t if tag in ("td", "th") else "")
         return open_t + "<br>".join(_html.escape(l, quote=False) for l in lines) + close_t
 
-    out = _LEAF.sub(fix, html_in)
+    def fix_heading(m):
+        txt = _plain(m.group(2))
+        w = _words(txt)
+        if len(w) >= 2 and not _MARKUP.search(m.group(2)) and _cover(w, all_g) < NEW_NGRAM:
+            stats["headings_removed"] = stats.get("headings_removed", 0) + 1
+            return "<!--ftj-remove-h-->"
+        return m.group(0)
+
+    out = re.sub(r"<(h[1-6])(?:\s[^>]*)?>(.*?)</\1>", lambda m: fix_heading(m) if m.lastindex else m.group(0), html_in, flags=re.S)
+    out = _LEAF.sub(fix, out)
+    out = re.sub(r"<!-- wp:heading[^>]*-->\s*<!--ftj-remove-h-->\s*<!-- /wp:heading -->\s*", "", out)
+    out = out.replace("<!--ftj-remove-h-->", "")
     out = re.sub(r"<!-- wp:paragraph[^>]*-->\s*<!--ftj-remove-->\s*<!-- /wp:paragraph -->\s*", "", out)
     out = out.replace("<!--ftj-remove-->", "")
     return out, stats

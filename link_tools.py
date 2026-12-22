@@ -11,6 +11,7 @@ The same inventory feeds (a) the text the model sees (links are kept inline as [
 rewrite that every source link is in the output and nothing was invented. The remap step later reads the same lists.
 """
 import os
+import html
 import re
 from urllib.parse import urljoin, urlparse, urldefrag, unquote
 
@@ -104,9 +105,53 @@ def is_dropped_pdf(href: str) -> bool:
     return p.path.lower().endswith(".pdf") and unquote(p.path.split("/")[-1]).lower() in dropped_pdfs()
 
 
+_DISMISSED = None
+
+
+def dismissed_paths() -> set:
+    """Lower-cased paths of pages the prep phase dismissed (ftj_decisions.csv) that have no place on the new site: not a chosen
+       redirect target in the remap, and not a path the navigation map builds (a stub or a kept page's new path)."""
+    global _DISMISSED
+    if _DISMISSED is None:
+        import csv
+        _DISMISSED = set()
+        if not getattr(config, "LINK_STRIP_DISMISSED", False):
+            return _DISMISSED
+        def path(u):
+            return (urlparse((u or "").strip()).path.rstrip("/") or "/").lower()
+        def rows(name):
+            f = config.prep_file(name)
+            if not os.path.exists(f):
+                return []
+            with open(f, encoding="utf-8-sig", newline="") as fh:
+                return list(csv.DictReader(fh))
+        keep_alive = set()
+        for r in rows("ftj_remap_map.csv"):                 # a dismissed page with a chosen target redirects somewhere real: keep the link
+            if (r.get("status") or "").strip().lower() == "dismissed" and (r.get("new_path") or "").strip():
+                keep_alive.add(path(r.get("old_url") or r.get("old_path")))
+        for r in rows("ftj_navigation_map.csv"):            # paths the new site will have (kept, moved, stubs)
+            for k in ("old_path", "new_path"):
+                if (r.get(k) or "").strip():
+                    keep_alive.add(path(r[k]))
+        for r in rows("ftj_decisions.csv"):
+            if (r.get("Decision") or "").strip().lower() == "dismiss":
+                p = path(r.get("URL"))
+                if p not in keep_alive:
+                    _DISMISSED.add(p)
+    return _DISMISSED
+
+
+def is_dismissed_page(href: str) -> bool:
+    p = urlparse((href or "").strip())
+    host = p.netloc.lower()
+    if host and not any(h in host for h in ("alpha.local", "franketobeyjones.com", "ftj2027.local")):
+        return False
+    return (p.path.rstrip("/") or "/").lower() in dismissed_paths()
+
+
 def is_stripped(href: str) -> bool:
     """A link we remove (keeping its words): a dropped PDF, or an internal path listed in config.LINK_STRIP_PATHS."""
-    if is_dropped_pdf(href):
+    if is_dropped_pdf(href) or is_dismissed_page(href):
         return True
     paths = [x.rstrip("/").lower() for x in getattr(config, "LINK_STRIP_PATHS", [])]
     if not paths:
@@ -136,6 +181,22 @@ def page_links(soup, page_url: str) -> list[dict]:
     return out
 
 
+def _drop_link_only_item(a, text: str) -> bool:
+    """If the <a> is the whole content of a list item or paragraph, remove that item (and its list / 'Related Articles' heading
+       when it empties). Returns False when the link sits inside other text, so the caller keeps the words."""
+    box = a.find_parent(["li", "p"])
+    if box is None or re.sub(r"\s+", " ", box.get_text(" ", strip=True)) != text:
+        return False
+    lst = box.parent if box.name == "li" else None
+    box.decompose()
+    if lst is not None and lst.name in ("ul", "ol") and not lst.find("li"):
+        prev = lst.find_previous_sibling()
+        if prev is not None and re.match(r"related\s+(articles|posts)\b", prev.get_text(" ", strip=True), re.I):
+            prev.decompose()
+        lst.decompose()
+    return True
+
+
 def inline_links(soup, page_url: str) -> None:
     """Rewrite each <a> in the soup as the text '[text](absolute-href)' so get_text() keeps the targets."""
     for a in soup.find_all("a", href=True):
@@ -145,6 +206,8 @@ def inline_links(soup, page_url: str) -> None:
         img = a.find("img")
         text = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
         if is_stripped(absu):                       # the PDF is not coming over / the page is dead: keep the words, lose the link
+            if is_dismissed_page(absu) and _drop_link_only_item(a, text):
+                continue                            # a whole list item that was just a link to a dismissed page goes with it
             a.replace_with(text)
             continue
         if not text and img:
@@ -163,6 +226,7 @@ def check(source_links: list[dict], html_out: str, page_url: str) -> dict:
         want.setdefault(norm(l["abs"], page_url), l)
     got = {}
     for h in re.findall(r'href="([^"]*)"', html_out):
+        h = html.unescape(h)                          # &amp; in the markup is a plain & in the address
         if h.startswith("#") or re.search(r"\.(jpe?g|png|gif|webp|svg|avif)(\?|$)", h, re.I):
             continue
         got.setdefault(norm(h, page_url), h)
