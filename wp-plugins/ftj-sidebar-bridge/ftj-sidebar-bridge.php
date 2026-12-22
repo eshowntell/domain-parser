@@ -132,6 +132,9 @@ add_action( 'wp_footer', function () {
 .page .content-info-wrap{padding-top:48px}
 .content-info-wrap>.content-info>figure.wp-block-image:first-child{margin-bottom:48px}
 .ftj-intro-media{gap:32px;margin:0 0 1.5em}
+.content-info-wrap>.content-info>figure.wp-block-image.ftj-intro-float{display:block;float:right;width:34%;max-width:34%;margin:.35em 0 1em 1.8em}
+.content-info-wrap>.content-info>figure.wp-block-image.ftj-intro-float img{display:block;width:100%;max-width:100%;height:auto;border-radius:12px}
+@media(max-width:700px){.content-info-wrap>.content-info>figure.wp-block-image.ftj-intro-float{float:none;width:100%;max-width:100%;margin:0 0 1em}}
 .ftj-intro-media .wp-block-media-text__content{padding:0 !important}
 .ftj-intro-media .wp-block-media-text__media img{width:100%;height:auto;object-fit:cover}
 .ftj-sidebar-bridge .wp-block-buttons.ftj-sidebar-links{flex-direction:column;align-items:stretch;gap:8px}
@@ -147,7 +150,7 @@ add_action( 'wp_footer', function () {
 	var moved = [], split = null, widened = null;   // split = { orig, clone }: a list continued full width below the sidebar
 	function isText( n ) { return /^(P|UL|OL|H[1-6])$/.test( n.tagName ) || n.classList.contains( 'wp-block-buttons' ); }
 	function isHead( n ) { return /^H[1-6]$/.test( n.tagName ); }
-	function isImg( n ) { return n.tagName === 'FIGURE' && n.classList.contains( 'wp-block-image' ); }
+	function isImg( n ) { return n.tagName === 'FIGURE' && n.classList.contains( 'wp-block-image' ) && ! /\balign(left|right)\b/.test( n.className ); }
 	function hasBody( run ) { return run.some( function ( n ) { return ! isHead( n ); } ); }
 
 	function undoSbs() {
@@ -227,8 +230,9 @@ add_action( 'wp_footer', function () {
 				for ( i = 0; i < kids.length; i++ ) {
 					if ( kids[ i ].getBoundingClientRect().bottom > limit + 60 ) { cut = i; break; }
 				}
-				if ( cut > 0 && cut < kids.length - 1 && kids[ cut ].classList.contains( 'wp-block-columns' ) &&
-					limit - kids[ cut - 1 ].getBoundingClientRect().bottom > 120 ) { cut++; }                 // a row of cards cannot be split: it fills the gap beside the sidebar instead of leaving it empty
+				if ( cut > 0 && cut < kids.length - 1 && limit - kids[ cut - 1 ].getBoundingClientRect().bottom > 120 &&
+					( kids[ cut ].classList.contains( 'wp-block-columns' ) ||                                   // a row of cards cannot be split: it fills the gap beside the sidebar instead of leaving it empty
+					( ! isHead( kids[ cut ] ) && kids[ cut ].getBoundingClientRect().bottom <= limit + 160 ) ) ) { cut++; }   // a block that overshoots the sidebar a little is better than a big blank gap
 				var listSplit = null;
 				if ( cut > 0 && /^(UL|OL)$/.test( kids[ cut ].tagName ) ) {                                   // a list that runs past the sidebar: first items stay beside it, the rest continue full width
 					var lis = Array.prototype.slice.call( kids[ cut ].children ), keep = 0;

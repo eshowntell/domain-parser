@@ -168,10 +168,12 @@ def _strip_gravity_forms(html: str) -> tuple[str, list]:
     """Gravity Forms and MapPress maps are not text: take each out of the HTML before extracting (so field labels, the
     honeypot "LinkedIn" label and the map's address copy never reach the page), and remember what it was and the text
     just above it, so the page gets a placeholder block in the same spot."""
-    if "gform_wrapper" not in html and "<mappress-map" not in html:
+    if "gform_wrapper" not in html and "<mappress-map" not in html and "illdp-close-button" not in html:
         return html, []
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, "lxml")
+    for x in soup.select("#illdp-close-button"):          # the lightbox plugin's close button: its "x" is not text
+        x.decompose()
     found = []
     for w in soup.select("div.gform_wrapper"):
         m = re.search(r"gform_wrapper_(\d+)", w.get("id", "") or "")

@@ -163,9 +163,9 @@ def _img_info(block_markup: str):
 
 
 def intro_media_text(markup: str) -> tuple[str, bool]:
-    """A page that opens with ONE short intro paragraph and ONE picture (either order), followed by a heading, gets
-    them side by side as a media-text block: paragraph left, picture right (like the old site). Longer intros keep
-    the hero_first treatment instead."""
+    """A page that opens with ONE short intro paragraph and ONE picture (either order), followed by a heading, gets the
+    picture as the editor's own "align right" image placed first, so the text wraps around it (like the old site).
+    Longer intros keep the hero_first treatment instead."""
     blocks = _top_level(markup)
     body = [i for i, b in enumerate(blocks) if b["name"] != "ftj/sidebar-content"]
     if len(body) < 2 or body[1] != body[0] + 1:
@@ -185,14 +185,11 @@ def intro_media_text(markup: str) -> tuple[str, bool]:
     if not info:
         return markup, False
     src, alt, mid = info
-    mid_attr = f'"mediaId":{mid},' if mid else ""
+    mid_attr = f'"id":{mid},' if mid else ""
     cls = f' wp-image-{mid}' if mid else ""
-    mt = (f'<!-- wp:media-text {{"mediaPosition":"right",{mid_attr}"mediaType":"image","mediaWidth":34,'
-          f'"verticalAlignment":"center","className":"ftj-intro-media"}} -->\n'
-          f'<div class="wp-block-media-text has-media-on-the-right is-stacked-on-mobile is-vertically-aligned-center ftj-intro-media" '
-          f'style="grid-template-columns:auto 34%"><div class="wp-block-media-text__content">{para}</div>'
-          f'<figure class="wp-block-media-text__media"><img src="{src}" alt="{alt}" class="size-full{cls}"/></figure></div>\n'
-          f'<!-- /wp:media-text -->')
+    mt = (f'<!-- wp:image {{{mid_attr}"sizeSlug":"full","linkDestination":"none","align":"right","className":"ftj-intro-float"}} -->\n'
+          f'<figure class="wp-block-image alignright size-full ftj-intro-float"><img src="{src}" alt="{alt}" class="{cls.strip()}"/></figure>\n'
+          f'<!-- /wp:image -->\n\n{para}')
     return markup[:a["start"]] + mt + markup[b["end"]:], True
 
 
@@ -469,3 +466,32 @@ def consolidate_buttons(markup: str) -> tuple[str, list]:
             at = sbs[-1]["end"] if sbs else len(out)
             out = out[:at] + "\n\n" + OPEN % "bottom" + "\n" + heading + CLOSE + out[at:]
     return out, moved
+
+
+def media_text_to_float(markup: str) -> tuple[str, int]:
+    """Turn an earlier intro media-text block (class ftj-intro-media) into a right-aligned image followed by its paragraph."""
+    n = 0
+    for m in list(re.finditer(r'<!-- wp:media-text \{[^}]*"ftj-intro-media"\} -->.*?<!-- /wp:media-text -->', markup, re.S))[::-1]:
+        seg = m.group(0)
+        im = re.search(r'<img src="([^"]+)" alt="([^"]*)" class="[^"]*?(?:wp-image-(\d+))?[^"]*"/>', seg)
+        para = re.search(r'<div class="wp-block-media-text__content">(.*?)</div><figure', seg, re.S)
+        if not im or not para:
+            continue
+        src, alt, mid = im.group(1), im.group(2), im.group(3) or ""
+        ia = f'"id":{mid},' if mid else ""
+        cl = f"wp-image-{mid}" if mid else ""
+        new = (f'<!-- wp:image {{{ia}"sizeSlug":"full","linkDestination":"none","align":"right","className":"ftj-intro-float"}} -->\n'
+               f'<figure class="wp-block-image alignright size-full ftj-intro-float"><img src="{src}" alt="{alt}" class="{cl}"/></figure>\n'
+               f'<!-- /wp:image -->\n\n{para.group(1).strip()}')
+        markup = markup[:m.start()] + new + markup[m.end():]
+        n += 1
+    return markup, n
+
+
+def strip_stray_x(markup: str) -> tuple[str, int]:
+    """The old site's lightbox plugin left its close button ("x") in the text: drop a paragraph that is only "x", and a
+    trailing " x" at the end of a paragraph."""
+    n0 = len(markup)
+    markup = re.sub(r'<!-- wp:paragraph[^>]*-->\s*<p[^>]*>\s*[xX×]\s*</p>\s*<!-- /wp:paragraph -->\s*', '', markup)
+    markup = re.sub(r'(\S)\s+[xX×]\s*(</p>)', r'\1\2', markup)
+    return markup, n0 - len(markup)
