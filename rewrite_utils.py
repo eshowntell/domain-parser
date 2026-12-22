@@ -565,7 +565,7 @@ def llm_complete(
             else:
                 log.warning("  No SLUG line in response — will use fallback slug")
 
-        if text and "<!-- wp:" not in text:
+        if text and extract_slug and "<!-- wp:" not in text:
             log.warning("  Response contains no Gutenberg block comments — may be malformed")
 
         return text or None, suggested_slug

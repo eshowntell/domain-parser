@@ -43,7 +43,13 @@ from rewrite_utils import (
     call_anthropic, extract_content_from_html, fetch_page_html,
     source_url_for, slug_from_url, validate_content, map_image,
     format_image_lines, core_block_reference,
+    page_discovered_images, gallery_block, insert_gallery, swap_alpha_images,
 )
+from money_edits import apply_edits, expand_buttons, leftover_tokens, load_edits
+import link_tools
+import sidebar_layout
+import theme_lint
+import page_fidelity
 
 log = setup_logging("6_rewrite")
 
@@ -82,7 +88,11 @@ Use these blocks:
 RULES
 - Do NOT include the post title as H1 — the theme renders that from the post title
 - Do NOT include navigation, header, or footer content
-- DO preserve all factual details exactly: addresses, phone numbers, names, dates
+- DO preserve all factual details exactly: addresses, phone numbers, names, dates, numbers
+- Do not add facts, claims, statistics, names or numbers that are not in the source. Reword and reorganise freely; never invent.
+- LINKS: the source text marks every hyperlink as [link text](address). Keep every one as <a href="address">link text</a> \
+inside the sentence it was in. Do not add links that are not in the source.
+- Never write a price or fee unless the source text has it; a [[FTJ_BUTTON|...]] token in the source stays exactly as written.
 - Structure: opening paragraph (hook) → H2 for each main section, H3 for sub-points \
 inside a section → closing paragraph. Never use H1. Conversational tone. No CTA button needed.
 - If image_urls are provided in the user message, include them as wp:image blocks \
@@ -154,6 +164,109 @@ def build_prompt(page: dict, live_content: dict | None, media_map: dict) -> str:
 # call_anthropic → imported from rewrite_utils
 
 
+def classify_category(title: str, body: str) -> str:
+    """One short model call: which of the blog categories fits (config.CATEGORY_MAP names). Falls back to Uncategorized."""
+    names = [n for n in config.CATEGORY_MAP if n != "Uncategorized"]
+    prompt = (f"Blog post title: {title}\n\nStart of the post:\n{' '.join(body.split()[:220])}\n\n"
+              "Which ONE category fits best? Choose exactly one of:\n" + "\n".join(f"- {n}" for n in names) +
+              "\n\nAnswer with the category name only.")
+    try:
+        out, _ = call_anthropic("You label blog posts for a senior-living community. Answer with one category name only.", prompt,
+                                max_tokens=20, temperature=0.0, extract_slug=False)
+    except Exception as e:
+        log.warning(f"    category call failed: {e}")
+        return "Uncategorized"
+    out = (out or "").strip().strip("-* \"'")
+    for n in names:
+        if n.lower() == out.lower() or n.lower() in out.lower():
+            return n
+    return "Uncategorized"
+
+
+def finish_blog(rewritten: str, page: dict, src_links: list | None, body_text: str, media_map: dict) -> tuple[str, dict]:
+    """Layout and safety steps shared with the page pipeline. Blogs may be reworded freely, so the fact check only warns."""
+    info: dict = {}
+    if getattr(config, "PHASE2_BLOG_MONEY", True):
+        rewritten = expand_buttons(rewritten) if "[[FTJ_BUTTON" in rewritten else rewritten
+        if leftover_tokens(rewritten):
+            log.warning("    a pricing-button token was left unexpanded - check the post")
+    rewritten, swapped, unresolved = swap_alpha_images(rewritten, media_map)
+    if swapped:
+        log.info(f"  Resized/thumbnail image URLs resolved to uploads: {len(swapped)}")
+    for u in unresolved:
+        log.warning(f"    image still on alpha.local (not in the media library): {u}")
+    info["unresolved_images"] = unresolved
+
+    # photo album from the discovery data (blogs with a NextGEN / gallery block)
+    try:
+        _content_imgs, gallery_imgs = page_discovered_images(page["url"])
+    except Exception:
+        gallery_imgs = []
+    if gallery_imgs:
+        g_html, n_g = gallery_block(gallery_imgs, media_map)
+        if g_html:
+            rewritten = insert_gallery(rewritten, g_html)
+            log.info(f"  Photo gallery: {n_g} photos (inserted as one gallery block)")
+    rewritten, n_dup = sidebar_layout.dedupe_gallery_images(rewritten)
+    if n_dup:
+        log.info(f"  Photos already in the album removed from the body: {n_dup}")
+
+    # links: 1:1 check against the source; links the model dropped come back; dismissed pages are not linked
+    if src_links is not None:
+        chk = link_tools.check(src_links, rewritten, page["url"])
+        if chk["missing"] and getattr(config, "LINK_REPAIR", True):
+            fixed = link_tools.repair_missing(rewritten, chk["missing"])
+            if fixed != rewritten:
+                rewritten = fixed
+                log.info(f"  Links the model left out were added back as a 'Related links' list ({len(chk['missing'])})")
+        log.info(f"  Links: {chk['source']} in the source, {chk['output']} in the output, {len(chk['missing'])} missing, {len(chk['extra'])} not in the source")
+        for l in chk["missing"]:
+            log.warning(f"    MISSING link: [{l['kind']}] {l['text'][:50]!r} -> {l['abs'][:90]}")
+        info["link_check"] = {k: chk[k] for k in ("source", "output")} | {"missing": [l["abs"] for l in chk["missing"]]}
+    rewritten, _vids = sidebar_layout.shorten_video_buttons(rewritten, getattr(config, "VIDEO_LABEL_MAX", 28))
+    if getattr(config, "PARAGRAPH_MAX_SENTENCES", 0):
+        rewritten, n_split = sidebar_layout.split_long_paragraphs(rewritten, config.PARAGRAPH_MAX_SENTENCES)
+        if n_split:
+            log.info(f"  Long paragraphs split (over {config.PARAGRAPH_MAX_SENTENCES} sentences): {n_split}")
+    rewritten, _x = sidebar_layout.strip_stray_x(rewritten)
+
+    # fact check, warn-only (a blog may be reworded; a number, price, phone or e-mail that changes is what to look at)
+    try:
+        r = page_fidelity.check(body_text, rewritten)
+        info["fidelity"] = {k: r[k] for k in r if k != "detail"}
+        (log.warning if r["severity"] == "HIGH" else log.info)(f"  fact check (warn-only): {page_fidelity.summary_line(r)}")
+    except Exception as e:
+        log.warning(f"  fact check failed: {e}")
+    for sev, code, msg in theme_lint.lint(rewritten):
+        (log.warning if sev == "error" else log.info)(f"    theme-lint {sev}: {msg}")
+    return rewritten, info
+
+
+def wp_category_id(name: str) -> int:
+    """The id of a category on the new site, created when it does not exist yet (cached)."""
+    if name in _cat_cache:
+        return _cat_cache[name]
+    base = f"{config.NEW_SITE_URL.rstrip('/')}/wp-json/wp/v2/categories"
+    auth = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
+    cid = 1
+    try:
+        r = requests.get(base, params={"search": name, "per_page": 20}, auth=auth, timeout=20)
+        hit = next((c for c in r.json() if c.get("name", "").lower() == name.lower()), None) if r.ok else None
+        if hit:
+            cid = hit["id"]
+        elif name != "Uncategorized":
+            r = requests.post(base, json={"name": name}, auth=auth, timeout=20)
+            if r.ok:
+                cid = r.json()["id"]
+    except Exception as e:
+        log.warning(f"    category lookup failed for '{name}': {e}")
+    _cat_cache[name] = cid
+    return cid
+
+
+_cat_cache: dict = {}
+
+
 def post_to_new_site(page: dict, rewritten_html: str) -> int | None:
     """POST a rewritten blog post to the new WP site via REST API.
     Always targets /wp-json/wp/v2/posts (not pages).
@@ -170,8 +283,8 @@ def post_to_new_site(page: dict, rewritten_html: str) -> int | None:
     new_slug = re.sub(r"^blog-", "", new_slug)
 
     # Category
-    category_name = page.get("category", "Uncategorized")
-    category_id   = config.CATEGORY_MAP.get(category_name, 1)
+    category_name = page.get("category") or "Uncategorized"
+    category_id   = wp_category_id(category_name)
 
     # Date — WP requires ISO 8601: YYYY-MM-DDTHH:MM:SS
     # Prefer the original publish date; fall back to last-modified if unknown.
@@ -201,12 +314,22 @@ def post_to_new_site(page: dict, rewritten_html: str) -> int | None:
     }
     if original_date:
         payload["date"] = original_date
+    m_img = re.search(r"wp-image-(\d+)", rewritten_html)       # the first photo is the post's featured image (the blog index uses it)
+    if m_img:
+        payload["featured_media"] = int(m_img.group(1))
 
+    auth = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
+    try:
+        ex = requests.get(endpoint, params={"slug": new_slug, "status": "any", "_fields": "id"}, auth=auth, timeout=20).json()
+        if isinstance(ex, list) and ex:                         # already there: update in place, never a duplicate
+            endpoint = f"{endpoint}/{ex[0]['id']}"
+    except Exception:
+        pass
     try:
         resp = requests.post(
             endpoint,
             json=payload,
-            auth=(config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD),
+            auth=auth,
             timeout=30,
         )
         resp.raise_for_status()
@@ -234,6 +357,44 @@ def save_result(result: dict) -> str:
 # ╔══════════════════════════════════════════════════════════════╗
 # ║  INPUT LOADERS                                              ║
 # ╚══════════════════════════════════════════════════════════════╝
+
+def load_kept_blogs() -> list[dict]:
+    """The new prep files: every blog post marked Keep in ftj_decisions.csv, its fixed new path from ftj_remap_map.csv
+    (/community/blog/<slug>), and its title / dates from the extract. Merges are not used: each kept post stands alone."""
+    dec_f, map_f = config.prep_file("ftj_decisions.csv"), config.prep_file("ftj_remap_map.csv")
+    if not (os.path.exists(dec_f) and os.path.exists(map_f)):
+        return []
+    remap = {}
+    with open(map_f, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            remap[(r.get("old_url") or "").strip().rstrip("/")] = r
+    content = {}
+    try:
+        for x in json.load(open(os.path.join(config.DATA_DIR, "02_content.json"), encoding="utf-8")):
+            content[x["url"].rstrip("/")] = x
+    except Exception:
+        pass
+    pages = []
+    with open(dec_f, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            url = (r.get("URL") or "").strip().rstrip("/")
+            path = urlparse(url).path
+            if (r.get("Decision") or "").strip().lower() != "keep" or not (path.startswith("/blog/") or path.startswith("/news/")):
+                continue
+            rm = remap.get(url, {})
+            new_path = (rm.get("new_path") or "").strip()
+            slug = new_path.rstrip("/").split("/")[-1] if new_path else slug_from_url(url)
+            c = content.get(url, {})
+            title = (rm.get("title") or r.get("Title") or c.get("title") or "").strip()
+            pages.append({
+                "url": url, "title": title, "new_title": title, "new_slug": slug, "target_path": new_path,
+                "category": "", "body_text": "", "headings": "", "image_urls": [], "video_urls": [],
+                "created": c.get("date_created", ""), "modified": c.get("date_modified", ""),
+                "note": (rm.get("note") or "").strip(), "type": "post",
+            })
+    log.info(f"  Loaded {len(pages)} kept blog posts from the decisions + remap exports")
+    return pages
+
 
 def load_solo_blogs() -> list[dict]:
     """
@@ -276,7 +437,7 @@ def load_keeper_csv() -> list[dict]:
         log.warning(f"  Keeper CSV not found: {KEEPER_CSV}")
         return []
     pages = []
-    with open(KEEPER_CSV, encoding="cp1252", newline="") as f:
+    with open(KEEPER_CSV, encoding="utf-8-sig", newline="") as f:      # the dashboard exports UTF-8
         reader = csv.reader(f)
         for i, row in enumerate(reader):
             if i == 0 or not row:
@@ -337,7 +498,10 @@ def main():
     log.info(f"  Limit:    {args.limit or 'none'}")
 
     # ── Load pages ────────────────────────────────────────────
-    if os.path.exists(SOLO_BLOGS_FILE):
+    todo = load_kept_blogs()
+    if todo:
+        pass
+    elif os.path.exists(SOLO_BLOGS_FILE):
         todo = load_solo_blogs()
     else:
         log.warning(f"  {SOLO_BLOGS_FILE} not found — falling back to keeper CSV")
@@ -398,6 +562,7 @@ def main():
 
     log.info(f"\nProcessing {len(todo)} blog posts …\n")
 
+    money_edits = load_edits()
     ok = posted = failed = 0
 
     for page in tqdm(todo, desc="Rewriting", unit="post"):
@@ -413,10 +578,26 @@ def main():
         live_html    = fetch_page_html(fetch_url)
         live_content = None
         if live_html:
-            live_content = extract_content_from_html(live_html)
+            live_html = re.sub(r'<a[^>]*id="illdp-close-button"[^>]*>.*?</a>', "", live_html, flags=re.S)   # lightbox plugin's close "x"
+            live_content = extract_content_from_html(live_html, headings_as_str=True, keep_links=True, page_url=url)
             log.info(f"  Fetched {len(live_content['body_text'].split())} words from {fetch_url}")
+            # the old blog sidebar's category list and the lightbox "x" were extracted as text: they are not part of the post
+            bt = re.sub(r"(?:\s*\[[^\]]*\]\(https?://[^)]*/(?:blog/)?(?:category|tag)/[^)]*\))+", " ", live_content["body_text"])
+            live_content["body_text"] = re.sub(r"\s+[xX]\s*$", "", bt).strip()
+            live_content["links"] = [l for l in live_content.get("links", [])
+                                     if "/category/" not in l["abs"] and "/tag/" not in l["abs"]]
+            if not page.get("image_urls"):
+                page["image_urls"] = live_content.get("image_urls", [])
         else:
             log.warning(f"  Could not fetch {fetch_url} — using pre-extracted content")
+        if live_content and live_content.get("body_text") and money_edits:        # approved money / text edits, same as pages
+            live_content["body_text"], n_applied, n_missed = apply_edits(url, live_content["body_text"], money_edits)
+            if n_applied or n_missed:
+                log.info(f"  Money/text edits: {n_applied} applied, {len(n_missed)} not found")
+        if not ((live_content or {}).get("body_text") or page.get("body_text") or "").strip():
+            log.error("  ✗ no source text for this post (is alpha.local running?) - skipped")
+            failed += 1
+            continue
 
         # 2. Build prompt and call API
         prompt = build_prompt(page, live_content, media_map)
@@ -428,11 +609,17 @@ def main():
             failed += 1
             continue
 
-        # 3. Resolve final slug (AI wins, then prep slug, then URL-derived)
+        # 3. Final slug: the remap's fixed path wins; the model's suggestion only when the remap has none
         fallback_slug = page.get("new_slug", "") or slug_from_url(url)
-        new_slug = re.sub(r"^blog-", "", (suggested_slug or fallback_slug).strip("/"))
+        new_slug = re.sub(r"^blog-", "", (fallback_slug if page.get("target_path") else (suggested_slug or fallback_slug)).strip("/"))
         page["new_slug"] = new_slug
         log.info(f"  → /{new_slug}  ({len(rewritten.split())} words)")
+
+        body_src = (live_content or {}).get("body_text") or page.get("body_text", "")
+        rewritten, fin = finish_blog(rewritten, page, (live_content or {}).get("links"), body_src, media_map)
+        if not page.get("category"):
+            page["category"] = classify_category(title, body_src)
+            log.info(f"  Category: {page['category']}")
 
         # 4. Build result record
         result = {
@@ -453,6 +640,9 @@ def main():
             "word_count_in":     len((live_content or {}).get("body_text","").split()),
             "word_count_out":    len(rewritten.split()),
             "ai_slug":           suggested_slug,
+            "created":           page.get("created", ""),
+            "target_path":       page.get("target_path", ""),
+            **fin,
         }
 
         # 5. Save JSON
