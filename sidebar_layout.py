@@ -150,6 +150,80 @@ def hero_first(markup: str) -> tuple[str, bool]:
     return markup[:p["start"]] + img + "\n\n" + para + markup[im["end"]:], True
 
 
+def _img_info(block_markup: str):
+    """(src, alt, id) of a plain image block, or None when it has a link or a caption (those are left alone)."""
+    if "<a " in block_markup or "<figcaption" in block_markup:
+        return None
+    m = re.search(r'<img[^>]*\ssrc="([^"]+)"', block_markup)
+    if not m:
+        return None
+    alt = re.search(r'\salt="([^"]*)"', block_markup)
+    mid = re.search(r'wp-image-(\d+)', block_markup)
+    return m.group(1), (alt.group(1) if alt else ""), (mid.group(1) if mid else "")
+
+
+def intro_media_text(markup: str) -> tuple[str, bool]:
+    """A page that opens with ONE short intro paragraph and ONE picture (either order), followed by a heading, gets
+    them side by side as a media-text block: paragraph left, picture right (like the old site). Longer intros keep
+    the hero_first treatment instead."""
+    blocks = _top_level(markup)
+    body = [i for i, b in enumerate(blocks) if b["name"] != "ftj/sidebar-content"]
+    if len(body) < 2 or body[1] != body[0] + 1:
+        return markup, False
+    a, b = blocks[body[0]], blocks[body[1]]
+    if {a["name"], b["name"]} != {"paragraph", "image"}:
+        return markup, False
+    nxt = blocks[body[2]] if len(body) > 2 else None
+    if nxt is not None and nxt["name"] != "heading":
+        return markup, False
+    p, im = (a, b) if a["name"] == "paragraph" else (b, a)
+    para, img = markup[p["start"]:p["end"]], markup[im["start"]:im["end"]]
+    n_words = len(re.sub(r"<[^>]+>", "", para).split())
+    if not (getattr(config, "INTRO_MEDIA_MIN_WORDS", 20) <= n_words <= getattr(config, "INTRO_MEDIA_MAX_WORDS", 80)):
+        return markup, False
+    info = _img_info(img)
+    if not info:
+        return markup, False
+    src, alt, mid = info
+    mid_attr = f'"mediaId":{mid},' if mid else ""
+    cls = f' wp-image-{mid}' if mid else ""
+    mt = (f'<!-- wp:media-text {{"mediaPosition":"right",{mid_attr}"mediaType":"image","mediaWidth":34,'
+          f'"verticalAlignment":"center","className":"ftj-intro-media"}} -->\n'
+          f'<div class="wp-block-media-text has-media-on-the-right is-stacked-on-mobile is-vertically-aligned-center ftj-intro-media" '
+          f'style="grid-template-columns:auto 34%"><div class="wp-block-media-text__content">{para}</div>'
+          f'<figure class="wp-block-media-text__media"><img src="{src}" alt="{alt}" class="size-full{cls}"/></figure></div>\n'
+          f'<!-- /wp:media-text -->')
+    return markup[:a["start"]] + mt + markup[b["end"]:], True
+
+
+def add_form_placeholders(markup: str, forms: list) -> tuple[str, int]:
+    """Gravity Forms and MapPress maps are not in the scraped text. Each one the old page had gets a placeholder block
+    where it sat (after the block holding the text just above it), so the real form / map can be dropped in later."""
+    n = 0
+    for f in forms or []:
+        is_map = f.get("kind") == "map"
+        label = "Map goes here (MapPress)" if is_map else "Gravity form goes here"
+        cls = "ftj-form-placeholder ftj-map-placeholder" if is_map else "ftj-form-placeholder"
+        note = f'<!-- map: {f.get("note", "")} -->' if is_map else f'<!-- gravity-form-id:{f.get("id", "")} -->'
+        ph = (f'<!-- wp:group {{"className":"{cls}"}} -->\n<div class="wp-block-group {cls}">'
+              f'<!-- wp:paragraph {{"align":"center"}} --><p class="has-text-align-center">{label}</p><!-- /wp:paragraph -->'
+              f'{note}</div>\n<!-- /wp:group -->')
+        blocks = [b for b in _top_level(markup) if b["name"] != "ftj/sidebar-content"]
+        key = _norm(f.get("after", ""))[:50]
+        at = None
+        if key:
+            for b in blocks:
+                if key in _norm(_text(markup, b)):
+                    at = b["end"]
+                    break
+        if at is None:                                   # not found: after the last body block that is not the gallery
+            body = [b for b in blocks if b["name"] != "gallery"]
+            at = body[-1]["end"] if body else len(markup)
+        markup = markup[:at] + "\n\n" + ph + markup[at:]
+        n += 1
+    return markup, n
+
+
 # ── Buttons: no lone button at the top of the page; "Schedule a Tour" lives in the sidebar ───────────────────
 def _button_children(markup: str, b: dict) -> tuple[int, int, list]:
     """For a top-level wp:buttons block: (inner_start, inner_end, child blocks with offsets into `markup`)."""
@@ -275,15 +349,35 @@ def dedupe_gallery_images(markup: str) -> tuple[str, int]:
     return re.sub(r"\n{3,}", "\n\n", out), len(drop)
 
 
+def _row_fraction(texts: list) -> float:
+    """Rough share of the content column a one-row button group would take (label length -> pixels)."""
+    ch = getattr(config, "BUTTON_CHAR_PX", 5.5)
+    pad = getattr(config, "BUTTON_PAD_PX", 28)
+    gap = getattr(config, "BUTTON_GAP_PX", 8)
+    col = getattr(config, "BUTTON_COLUMN_PX", 610)
+    return (sum(ch * len(t) + pad for t in texts) + gap * (len(texts) - 1)) / col
+
+
+def _group_stays(texts: list) -> bool:
+    """A body button group stays on the page only when it is a real row: two or more buttons that fit on one line and
+    fill between BUTTON_ROW_FIT (default 75%) and 95% of the column. Anything else goes to the sidebar."""
+    lo, hi = getattr(config, "BUTTON_ROW_FIT", (0.75, 0.95))
+    return len(texts) >= 2 and lo <= _row_fraction(texts) <= hi
+
+
 def consolidate_buttons(markup: str) -> tuple[str, list]:
-    """1) Any button whose text is in config.SIDEBAR_BUTTON_TEXTS (default "Schedule a Tour") is taken out of the
-    page body (duplicates merged into one). 2) A lone button that opens the page (first content block is a
-    wp:buttons holding exactly one button) is taken out too. 3) They go into the sidebar's existing top button
-    group; if the sidebar has none, into a new block at the very top of the sidebar."""
+    """Body button groups go to the sidebar, except a group that is a real row (see _group_stays).
+    1) A button whose text is in config.SIDEBAR_BUTTON_TEXTS (default "Schedule a Tour") always goes, duplicates merged.
+    2) The group that opens the page, and a small "Pricing" call-to-action section, always go.
+    3) A group under a "Related links" heading (added by the link repair) goes to the end of the sidebar's
+       resources block, heading and all.
+    Buttons go into the sidebar's existing top button group (or a new block at the top of the sidebar)."""
     texts = [t.lower() for t in getattr(config, "SIDEBAR_BUTTON_TEXTS", ["schedule a tour"])]
+    rel_heads = [h.lower() for h in getattr(config, "SIDEBAR_RELATED_HEADINGS", ["related links"])]
     blocks = _top_level(markup)
     taken: list[tuple[int, int, str]] = []                  # (start, end, text) of button blocks to move
-    drop_blocks: list[tuple[int, int]] = []                 # whole buttons blocks to delete (became empty)
+    related: list[tuple[int, int, str]] = []                # buttons that go under "Related links" in the sidebar
+    drop_blocks: list[tuple[int, int]] = []                 # whole blocks to delete (became empty)
     moved: list[str] = []
 
     # A small "call to action" section (heading in config.SIDEBAR_CTA_HEADINGS, default "Pricing", then up to two short
@@ -306,47 +400,72 @@ def consolidate_buttons(markup: str) -> tuple[str, list]:
             continue
         _, _, kids = _button_children(markup, b)
         kids = [k for k in kids if k["name"] == "button"]
+        labels = [_text(markup, k) for k in kids if not any(t in _text(markup, k) for t in texts)]   # the Schedule-a-Tour button leaves anyway: measure the rest
+        is_rel = i > 0 and blocks[i - 1]["name"] == "heading" and _text(markup, blocks[i - 1]) in rel_heads
         lone_top = (i == first_content)                       # the group that opens the page (any size) joins the sidebar
-        picked = [k for k in kids if lone_top or i in cta or any(t in _text(markup, k) for t in texts)]
+        goes_all = is_rel or lone_top or i in cta or not _group_stays(labels)
+        picked = [k for k in kids if goes_all or any(t in _text(markup, k) for t in texts)]
         if i in cta and picked:
             for n in cta[i]:
                 drop_blocks.append((blocks[n]["start"], blocks[n]["end"]))
             moved.append("CTA section dropped: " + _text(markup, blocks[cta[i][0]]))
         for k in picked:
-            taken.append((k["start"], k["end"], markup[k["start"]:k["end"]]))
+            (related if is_rel else taken).append((k["start"], k["end"], markup[k["start"]:k["end"]]))
+        if is_rel and picked:
+            drop_blocks.append((blocks[i - 1]["start"], blocks[i - 1]["end"]))
         if picked and len(picked) == len(kids):
             drop_blocks.append((b["start"], b["end"]))
         elif picked:
             for k in picked:
                 drop_blocks.append((k["start"], k["end"]))
-    if not taken:
+    if not taken and not related:
         return markup, []
 
-    seen, parts = set(), []
-    for _, _, part in taken:
-        key = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", part)).strip().lower() + "|" + ",".join(re.findall(r'href="([^"]*)"', part))
-        if key not in seen:
-            seen.add(key)
-            parts.append(part.strip())
-            moved.append(re.sub(r"<[^>]+>", "", part).strip())
+    def _uniq(items):
+        seen, parts = set(), []
+        for _, _, part in items:
+            key = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", part)).strip().lower() + "|" + ",".join(re.findall(r'href="([^"]*)"', part))
+            if key not in seen:
+                seen.add(key)
+                parts.append(part.strip())
+                moved.append(re.sub(r"<[^>]+>", "", part).strip())
+        return parts
+    parts, rel_parts = _uniq(taken), _uniq(related)
 
     out = markup
     for s, e in sorted(set(drop_blocks), reverse=True):
         out = out[:s] + out[e:]
     out = re.sub(r"\n{3,}", "\n\n", out)
 
-    sidebars = [b for b in _top_level(out) if b["name"] == "ftj/sidebar-content" and '"position":"bottom"' not in b["attrs"]
-                and '"position":"last"' not in b["attrs"]]
-    target = next((b for b in sidebars if "<!-- wp:buttons" in out[b["start"]:b["end"]]), None)
-    if target:                                              # join the existing group of sidebar buttons
-        seg = out[target["start"]:target["end"]]
-        bpos = seg.rfind("<!-- /wp:buttons")
-        div = seg.rfind("</div>", 0, bpos)
-        seg = seg[:div] + "\n" + "\n".join(parts) + "\n" + seg[div:]
-        out = out[:target["start"]] + seg + out[target["end"]:]
-    else:                                                   # no sidebar buttons: new block at the top of the sidebar
-        new = (OPEN % "top" + '\n<!-- wp:buttons {"className":"ftj-button-grid"} --><div class="wp-block-buttons ftj-button-grid">\n'
-               + "\n".join(parts) + "\n</div><!-- /wp:buttons -->\n" + CLOSE + "\n\n")
-        first = sidebars[0]["start"] if sidebars else len(out)
-        out = out[:first] + (new if sidebars else "\n" + new.rstrip() + "\n") + out[first:]
+    if parts:
+        sidebars = [b for b in _top_level(out) if b["name"] == "ftj/sidebar-content" and '"position":"bottom"' not in b["attrs"]
+                    and '"position":"last"' not in b["attrs"]]
+        target = next((b for b in sidebars if "<!-- wp:buttons" in out[b["start"]:b["end"]]), None)
+        if target:                                              # join the existing group of sidebar buttons
+            seg = out[target["start"]:target["end"]]
+            bpos = seg.rfind("<!-- /wp:buttons")
+            div = seg.rfind("</div>", 0, bpos)
+            seg = seg[:div] + "\n" + "\n".join(parts) + "\n" + seg[div:]
+            out = out[:target["start"]] + seg + out[target["end"]:]
+        else:                                                   # no sidebar buttons: new block at the top of the sidebar
+            new = (OPEN % "top" + '\n<!-- wp:buttons {"className":"ftj-button-grid"} --><div class="wp-block-buttons ftj-button-grid">\n'
+                   + "\n".join(parts) + "\n</div><!-- /wp:buttons -->\n" + CLOSE + "\n\n")
+            first = sidebars[0]["start"] if sidebars else len(out)
+            out = out[:first] + (new if sidebars else "\n" + new.rstrip() + "\n") + out[first:]
+
+    if rel_parts:                                               # under the resources list, as a stacked set of buttons
+        heading = ('<!-- wp:heading {"level":4} -->\n<h4 class="wp-block-heading">Related links</h4>\n<!-- /wp:heading -->\n'
+                   '<!-- wp:buttons {"className":"ftj-sidebar-links"} --><div class="wp-block-buttons ftj-sidebar-links">\n'
+                   + "\n".join(rel_parts) + "\n</div><!-- /wp:buttons -->\n")
+        bottoms = [b for b in _top_level(out) if b["name"] == "ftj/sidebar-content" and '"position":"bottom"' in b["attrs"]]
+        if bottoms:                                             # the end of the last resources block
+            b = bottoms[-1]
+            seg = out[b["start"]:b["end"]]
+            close = seg.rfind("<!-- /wp:ftj/sidebar-content")
+            seg = seg[:close] + heading + seg[close:]
+            out = out[:b["start"]] + seg + out[b["end"]:]
+        else:                                                   # no resources block: a new bottom block after the last sidebar block
+            sbs = [b for b in _top_level(out) if b["name"] == "ftj/sidebar-content" and '"position":"last"' not in b["attrs"]]
+            at = sbs[-1]["end"] if sbs else len(out)
+            out = out[:at] + "\n\n" + OPEN % "bottom" + "\n" + heading + CLOSE + out[at:]
     return out, moved

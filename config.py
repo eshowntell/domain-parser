@@ -368,3 +368,16 @@ PARAGRAPH_MAX_SENTENCES = 4        # a paragraph longer than this is split into 
 VIDEO_LABEL_MAX = 28               # a video button label longer than this is shortened ("View X Common Area Video" -> "X Video")
 PAGE_REVIEW_BLOCK = True           # a "REVIEW ONLY" block at the bottom lists the sentences the code put back (hidden from visitors by the plugin)
 PAGE_HOLD_ON_FIDELITY = True    # --post skips a page the gate still flags after repair; review data/06_fidelity/<slug>.json
+
+
+# ── Page review round 1 (2026-12-22): button rule, intro picture, headings ────────────────────────────────────────
+# A body button group stays in place only when it is a real row: 2+ buttons that fit on one line and cover this share
+# of the content column (estimated from the label lengths). Everything else goes to the sidebar.
+BUTTON_ROW_FIT = (0.75, 0.95)
+BUTTON_COLUMN_PX = 610      # content column beside the sidebar
+BUTTON_CHAR_PX = 5.5        # px per label character
+BUTTON_PAD_PX = 28          # button padding (left+right)
+BUTTON_GAP_PX = 8
+SIDEBAR_RELATED_HEADINGS = ["related links"]   # heading + its buttons go under "Additional Resources" in the sidebar
+INTRO_MEDIA_MAX_WORDS = 80  # a short intro paragraph + one picture are placed side by side (longer = hero picture first)
+INTRO_MEDIA_MIN_WORDS = 20  # a one-line caption or link line next to the opening picture is not an intro paragraph

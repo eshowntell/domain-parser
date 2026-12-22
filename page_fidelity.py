@@ -185,7 +185,7 @@ def _ignorable(s: str, w: list) -> bool:
 # ── the check ────────────────────────────────────────────────────────────────
 def check(source_text: str, output_html: str) -> dict:
     facts_text = clean_source(source_text, drop_link_runs=False, strip_http_links=True)[0]   # facts: numbers, phones, e-mails (not web-link labels)
-    facts_all = facts_text                                  # a number anywhere in the source is not "new" if the page keeps it
+    facts_all = clean_source(source_text, drop_link_runs=False)[0]   # a number anywhere in the source (link labels too, e.g. "Web Code #220960") is not "new" if the page keeps it
     facts_text = " ".join(u for u in _sentences(facts_text) if not _ignorable(u, _words(u)))   # but caption runs / widget lists the page may drop are not "lost"
     source_text, noise = clean_source(source_text)
     src_s = _sentences(source_text)
@@ -365,7 +365,7 @@ def _plain(inner: str) -> str:
     return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
 
 
-def restore_omitted(source_text: str, html_in: str) -> tuple:
+def restore_omitted(source_text: str, html_in: str, force: list | None = None) -> tuple:
     """Put back, word for word, every source sentence the page left out: after the sentence that precedes it in the source
        (a left-out question with its answers becomes a details block when the page uses them). -> (html, [restored sentences])"""
     st, _ = clean_source(source_text)
@@ -375,6 +375,8 @@ def restore_omitted(source_text: str, html_in: str) -> tuple:
         if len(w) >= MIN_WORDS and not _ignorable(r, w):
             src.append({"raw": r, "w": w, "g": _gram_sets(w)})
     restored, html_cur = [], html_in
+    force_set = {" ".join(_words(x)) for x in (force or [])}     # sentences the check says are gone even though their words appear elsewhere
+    done: set = set()
     for _ in range(80):
         out_units, every_word = [], []                  # (end_pos, tag, start_pos, words, grams)
         for m in _ELEM.finditer(html_cur):
@@ -387,7 +389,7 @@ def restore_omitted(source_text: str, html_in: str) -> tuple:
         present = {}
         missing = []
         for i, s in enumerate(src):
-            if _cover(s["w"], out_all) >= NEW_NGRAM:
+            if _cover(s["w"], out_all) >= NEW_NGRAM and not (i not in done and " ".join(s["w"]) in force_set):
                 top, pos = 0.0, None
                 for u in out_units:
                     sc = (_cover(s["w"], u[4]) + _cover(u[3], s["g"])) / 2
@@ -403,6 +405,7 @@ def restore_omitted(source_text: str, html_in: str) -> tuple:
         group = [i0]
         while group[-1] + 1 in missing:
             group.append(group[-1] + 1)
+        done.update(group)
         prev = [j for j in present if j < i0]
         anchor = present[max(prev)] if prev else None
         uses_details = "<summary" in html_cur
@@ -451,6 +454,19 @@ def restore_omitted(source_text: str, html_in: str) -> tuple:
     return html_cur, restored
 
 
+def _lost_fact_sentences(source_text: str, r: dict) -> list:
+    """Source sentences that carry a number / price / phone / e-mail the page lost (e.g. a "April 23 - 29, 2027" date line)."""
+    lost = [v for k, vals in r.items() if k.startswith("lost_") for v in vals]
+    if not lost:
+        return []
+    st = clean_source(source_text, drop_link_runs=False, strip_http_links=True)[0]
+    out = []
+    for sent in _raw_sentences(st):
+        if any(re.search(r"(?<![\d$,.])" + re.escape(v) + r"(?![\d,])", sent) for v in lost) and sent not in out:
+            out.append(sent)
+    return out
+
+
 def enforce(system: str, prompt: str, html_out: str, source_text: str, llm, retries: int = 1, log=None) -> tuple:
     """Edit-mode gate: repair the output, ask the model to restore left-out sentences (up to `retries` times), repair again.
        llm(system, prompt) -> (html, slug).  Returns (html, result, held, info)."""
@@ -459,6 +475,13 @@ def enforce(system: str, prompt: str, html_out: str, source_text: str, llm, retr
     cur, put_back = restore_omitted(source_text, cur)
     stats["omitted_restored"] = len(put_back)
     r = check(source_text, cur)
+    need = list(r["detail"]["omitted"]) + _lost_fact_sentences(source_text, r)
+    if need:                                                                # their words are on the page, but not as that sentence: put them back as written
+        cur, put2 = restore_omitted(source_text, cur, force=need)
+        if put2:
+            put_back = put_back + put2
+            stats["omitted_restored"] = len(put_back)
+            r = check(source_text, cur)
     info = {"repair": stats, "retries": 0, "restored_omitted": put_back}
     say(f"  edit mode: repaired {stats['restored']} reworded, removed {stats['removed']} invented sentence(s), "
         f"{stats['blocks_removed']} block(s), put back {stats['omitted_restored']} left-out sentence(s); {r['omitted']} omitted, {r['new_prose']} new prose left")

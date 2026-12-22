@@ -164,6 +164,30 @@ def path_depth(url: str) -> int:
 # fetch_page_html → imported from rewrite_utils
 
 
+def _strip_gravity_forms(html: str) -> tuple[str, list]:
+    """Gravity Forms and MapPress maps are not text: take each out of the HTML before extracting (so field labels, the
+    honeypot "LinkedIn" label and the map's address copy never reach the page), and remember what it was and the text
+    just above it, so the page gets a placeholder block in the same spot."""
+    if "gform_wrapper" not in html and "<mappress-map" not in html:
+        return html, []
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "lxml")
+    found = []
+    for w in soup.select("div.gform_wrapper"):
+        m = re.search(r"gform_wrapper_(\d+)", w.get("id", "") or "")
+        found.append((w, {"kind": "gravity", "id": m.group(1) if m else "", "note": ""}))
+    for w in soup.find_all("mappress-map"):
+        poi = w.find("poi")
+        found.append((w, {"kind": "map", "id": w.get("mapid", ""), "note": (poi.get("address", "") if poi else "")}))
+    forms = []
+    for w, info in found:
+        prev = w.find_previous(["p", "h1", "h2", "h3", "h4", "li"])
+        info["after"] = prev.get_text(" ", strip=True)[:120] if prev else ""
+        forms.append(info)
+        w.decompose()
+    return str(soup), forms
+
+
 def extract_content_from_html(html: str, page_url: str = "") -> dict:
     """Strip chrome, return body text (links kept inline as [text](href)), headings (as string), content image URLs
     and the page's link inventory. Delegates to the shared util."""
@@ -493,6 +517,9 @@ def main():
         if not page.get("body_text"):
             live_html = fetch_page_html(url)
             if live_html:
+                live_html, page["gravity_forms"] = _strip_gravity_forms(live_html)
+                if page["gravity_forms"]:
+                    log.info(f"  Gravity form / map on the old page: {[(f['kind'], f['id']) for f in page['gravity_forms']]} (placeholder block will be added)")
                 extracted = extract_content_from_html(live_html, url)
                 page["body_text"] = extracted["body_text"]
                 page["links"]     = extracted.get("links", [])
@@ -606,6 +633,7 @@ def main():
         for k in rb_fallback:
             log.warning(f"    Roobrik '{k}': no code in the table (or ROOBRIK_MODE=placeholder) - placeholder block left")
 
+        rewritten, _vids0 = sidebar_layout.shorten_video_buttons(rewritten, getattr(config, "VIDEO_LABEL_MAX", 28))   # first: the row-fit rule measures the short labels
         rewritten, btn_moved = sidebar_layout.consolidate_buttons(rewritten)
         if btn_moved:
             log.info(f"  Buttons moved to sidebar: {', '.join(btn_moved)}")
@@ -613,7 +641,10 @@ def main():
         if sb_moved:
             log.info(f"  Moved to sidebar: {', '.join(sb_moved)}")
 
-        rewritten, hero_swapped = sidebar_layout.hero_first(rewritten)
+        rewritten, intro_mt = sidebar_layout.intro_media_text(rewritten)
+        if intro_mt:
+            log.info("  Short intro paragraph and picture placed side by side (media-text)")
+        rewritten, hero_swapped = (rewritten, False) if intro_mt else sidebar_layout.hero_first(rewritten)
         if hero_swapped:
             log.info("  Opening picture moved above the intro paragraph (hero first)")
 
@@ -660,6 +691,9 @@ def main():
         rewritten, vid_changed = sidebar_layout.shorten_video_buttons(rewritten, getattr(config, "VIDEO_LABEL_MAX", 28))
         for v in vid_changed:
             log.info(f"  Video button label shortened: {v}")
+        rewritten, btn_moved3 = sidebar_layout.consolidate_buttons(rewritten)       # again: the repaired "Related links" now exist
+        if btn_moved3:
+            log.info(f"  Buttons moved to sidebar (links + related): {', '.join(btn_moved3)}")
         if getattr(config, "PARAGRAPH_MAX_SENTENCES", 0):
             rewritten, n_split = sidebar_layout.split_long_paragraphs(rewritten, config.PARAGRAPH_MAX_SENTENCES)
             if n_split:
@@ -674,6 +708,9 @@ def main():
         rewritten, n_dup_img = sidebar_layout.dedupe_gallery_images(rewritten)
         if n_dup_img:
             log.info(f"  Photos already in the album removed from the body: {n_dup_img}")
+        if page.get("gravity_forms"):
+            rewritten, n_forms = sidebar_layout.add_form_placeholders(rewritten, page["gravity_forms"])
+            log.info(f"  Gravity form placeholder block(s) added: {n_forms}")
 
         if review_sentences and getattr(config, "PAGE_REVIEW_BLOCK", True):
             import html as _html

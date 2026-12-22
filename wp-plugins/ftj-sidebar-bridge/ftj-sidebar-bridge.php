@@ -123,11 +123,28 @@ add_action( 'wp_footer', function () {
 .page .wp-block-columns:has(>.wp-block-column>figure.wp-block-image:first-child)>.wp-block-column>figure.wp-block-image{margin:0 0 .6em;width:auto}   /* cards (staff, people): one picture size */
 .page .wp-block-columns:has(>.wp-block-column>figure.wp-block-image:first-child)>.wp-block-column>figure.wp-block-image img{width:140px !important;height:175px !important;max-width:100%;object-fit:cover;object-position:center top;border-radius:4px}   /* same space under a picture as between paragraphs */
 @media(max-width:900px){.ftj-sbs{display:block}.ftj-sbs>figure.wp-block-image{max-width:100%}}
+/* Page review 2026-12-22: branded section headings (the H1 stays black), even space around a picture that opens the
+   page, intro media-text, sidebar related links, and the Gravity Form placeholder */
+.content-info h2:not(.has-text-color),.content-info h3:not(.has-text-color),.content-info h4:not(.has-text-color),
+#ftj-flow-tail h2:not(.has-text-color),#ftj-flow-tail h3:not(.has-text-color),#ftj-flow-tail h4:not(.has-text-color),
+.ftj-below h2:not(.has-text-color),.ftj-below h3:not(.has-text-color),
+.ftj-sidebar-bridge h2:not(.has-text-color),.ftj-sidebar-bridge h3:not(.has-text-color),.ftj-sidebar-bridge h4:not(.has-text-color){color:#105c64}
+.page .content-info-wrap{padding-top:48px}
+.content-info-wrap>.content-info>figure.wp-block-image:first-child{margin-bottom:48px}
+.ftj-intro-media{gap:32px;margin:0 0 1.5em}
+.ftj-intro-media .wp-block-media-text__content{padding:0 !important}
+.ftj-intro-media .wp-block-media-text__media img{width:100%;height:auto;object-fit:cover}
+.ftj-sidebar-bridge .wp-block-buttons.ftj-sidebar-links{flex-direction:column;align-items:stretch;gap:8px}
+.ftj-sidebar-bridge .ftj-sidebar-links .wp-block-button,.ftj-sidebar-bridge .ftj-sidebar-links .wp-block-button__link{width:100%;text-align:center;box-sizing:border-box}
+.ftj-form-placeholder{display:flex;align-items:center;justify-content:center;min-height:260px;border:2px dashed #b4ab7d;border-radius:12px;background:#f9f7ea;text-align:center;margin:1.5em 0}
+.ftj-form-placeholder p{margin:0;font-weight:600;color:#6b6340}
+.ftj-map-placeholder{float:right;width:40%;min-height:300px;margin:0 0 1em 1.5em;clear:right}
+@media(max-width:900px){.ftj-map-placeholder{float:none;width:auto;margin:1.5em 0}}
 </style>
 <script>
 ( function () {
 	var FLOW = <?php echo (int) $flow; ?>, SBS = <?php echo (int) $sbs; ?>;
-	var moved = [], split = null;   // split = { orig, clone }: a list continued full width below the sidebar
+	var moved = [], split = null, widened = null;   // split = { orig, clone }: a list continued full width below the sidebar
 	function isText( n ) { return /^(P|UL|OL|H[1-6])$/.test( n.tagName ) || n.classList.contains( 'wp-block-buttons' ); }
 	function isHead( n ) { return /^H[1-6]$/.test( n.tagName ); }
 	function isImg( n ) { return n.tagName === 'FIGURE' && n.classList.contains( 'wp-block-image' ); }
@@ -174,6 +191,10 @@ add_action( 'wp_footer', function () {
 		}
 	}
 
+	function unwiden() {
+		if ( widened ) { widened.style.width = ''; widened.style.height = ''; widened = null; }
+	}
+
 	function undoSplit() {
 		if ( split ) {
 			while ( split.clone.firstChild ) { split.orig.appendChild( split.clone.firstChild ); }
@@ -186,6 +207,7 @@ add_action( 'wp_footer', function () {
 	function run() {
 		undoSbs();
 		undoSplit();
+		unwiden();
 		var wrap = document.querySelector( '.content-info-wrap' ), boxes = [], desktop = true;
 		var info = wrap && wrap.querySelector( ':scope > .content-info' ), aside = wrap && wrap.querySelector( ':scope > aside' );
 		var tail = document.getElementById( 'ftj-flow-tail' );
@@ -238,6 +260,16 @@ add_action( 'wp_footer', function () {
 					moved.forEach( function ( n ) { tail.appendChild( n ); } );
 					wrap.style.paddingBottom = listSplit ? '0' : '40px';
 					boxes.push( tail );
+					// the column beside the sidebar ends well above the sidebar's bottom edge: widen the opening picture
+					// to take up the slack, instead of leaving a blank gap (never past its own pixel size or the column)
+					var gap = limit - kids[ cut - 1 ].getBoundingClientRect().bottom, fig = kids[ 0 ];
+					if ( gap > 70 && isImg( fig ) ) {
+						var im = fig.querySelector( 'img' ), r = im && im.getBoundingClientRect();
+						if ( r && r.height > 0 ) {
+							var nw = Math.min( info.getBoundingClientRect().width, im.naturalWidth || r.width, r.width * ( r.height + gap - 30 ) / r.height );
+							if ( nw > r.width + 20 ) { im.style.width = Math.round( nw ) + 'px'; im.style.height = 'auto'; widened = im; }
+						}
+					}
 				}
 			}
 		} else {
