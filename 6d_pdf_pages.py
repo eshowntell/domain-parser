@@ -70,6 +70,7 @@ log = setup_logging("6d_pdf_pages")
 # ── Paths ─────────────────────────────────────────────────────
 PDF_DIR       = os.path.join(config.DATA_DIR, "06d_pdfs")
 PAGES_DIR     = os.path.join(config.DATA_DIR, "06d_pdf_pages")
+PDF_FILES     = os.path.join(config.DATA_DIR, "06d_pdf_files.json")   # download-only PDFs: old address -> new path, library address
 INVENTORY     = os.path.join(config.DATA_DIR, "06d_pdf_inventory.json")
 PAGE_COUNTS   = os.path.join(config.DATA_DIR, "06d_pdf_page_counts.json")
 MEDIA_MAP     = os.path.join(config.DATA_DIR, "06_media_map.json")
@@ -221,7 +222,35 @@ def _pdf_key(u: str) -> str:
 
 def _clean_path(p: str) -> str:
     p = re.sub(r"/{2,}", "/", "/" + (p or "").strip().strip("/"))
-    return re.sub(r"\.pdf$", "", p).lower()
+    p = re.sub(r"\.pdf$", "", p).lower()
+    return "" if p == "/" else p          # a blank cell is "no planned path", not the home page
+
+
+def _is_file_target(p: str) -> bool:
+    """A planned path that still ends in .pdf: a download (a form), moved as a file and not turned into a page."""
+    return (p or "").strip().rstrip("/").lower().endswith(".pdf")
+
+
+def move_pdf_file(entry: dict, local_pdf: str, dry_run: bool) -> bool:
+    """Upload a download-only PDF under its planned file name and record old address -> planned path -> library address."""
+    target = entry["target_path"]
+    name = target.rstrip("/").split("/")[-1] + ".pdf"            # _clean_path dropped the extension
+    if dry_run:
+        log.info(f"  move only: {entry['url'].split('/')[-1]} -> {name} (no page)")
+        return True
+    item = upload_file(local_pdf, entry.get("title_hint", name), filename=name)
+    if not item:
+        return False
+    try:
+        with open(PDF_FILES, encoding="utf-8") as f:
+            files = json.load(f)
+    except Exception:
+        files = {}
+    files[entry["url"]] = {"target_path": target + ".pdf", "media_url": item["url"], "media_id": item["id"]}
+    with open(PDF_FILES, "w", encoding="utf-8") as f:
+        json.dump(files, f, indent=2, ensure_ascii=False)
+    log.info(f"  move only: {name} in the library (no page)")
+    return True
 
 
 def load_decisions() -> tuple[dict, dict]:
@@ -238,7 +267,8 @@ def load_decisions() -> tuple[dict, dict]:
             for r in csv.DictReader(f):
                 if (r.get("decision") or "").strip().lower().startswith("carry"):
                     carry[_pdf_key(r.get("file") or r.get("url"))] = {
-                        "url": (r.get("url") or "").strip(), "target_path": _clean_path(r.get("target_path", ""))}
+                        "url": (r.get("url") or "").strip(), "target_path": _clean_path(r.get("target_path", "")),
+                        "move_only": _is_file_target(r.get("target_path", ""))}
     for r in config.read_remap(remap_csv):
         if (r.get("status") or "").strip().lower() != "pdf source":
             continue
@@ -251,6 +281,7 @@ def load_decisions() -> tuple[dict, dict]:
                 log.warning(f"  Local PDF not found, skipped: {old}")
         elif key in carry and tp:
             carry[key]["target_path"] = tp                       # the remap's path wins
+            carry[key]["move_only"] = _is_file_target(r.get("new_path", ""))
     return carry, local
 
 
@@ -291,6 +322,30 @@ def download_pdf(url: str, dest_path: str) -> bool:
 # ══════════════════════════════════════════════════════════════════════════════
 #  EXTRACT TEXT + IMAGES
 # ══════════════════════════════════════════════════════════════════════════════
+
+def placed_rotation(page, xref: int) -> int:
+    """Clockwise degrees (0/90/180/270) the PDF applies to an embedded image when it draws it on the page."""
+    try:
+        placed = page.get_image_rects(xref, transform=True)
+        if not placed:
+            return 0
+        a, b, c, d = list(placed[0][1])[:4]
+        if abs(b) > abs(a):
+            turn = 90 if b > 0 else 270
+        else:
+            turn = 180 if a < 0 and d < 0 else 0
+        return (turn + page.rotation) % 360
+    except Exception:
+        return 0
+
+
+def rotate_clockwise(path: str, degrees: int) -> None:
+    from PIL import Image
+    op = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}[degrees]
+    with Image.open(path) as im:
+        turned = im.transpose(op)
+    turned.save(path)
+
 
 def extract_pdf(pdf_path: str, images_dir: str) -> dict:
     """Extract text and images from a PDF file.
@@ -407,6 +462,10 @@ def extract_pdf(pdf_path: str, images_dir: str) -> dict:
 
                     img_path = os.path.join(images_dir, f"img_{page_idx+1}_{xref}.png")
                     pix.save(img_path)
+                    turn = placed_rotation(page, xref)         # a photo can be stored sideways and turned by the PDF page
+                    if turn:
+                        rotate_clockwise(img_path, turn)
+                        log.info(f"    Image xref={xref} turned {turn} degrees to match how the page shows it")
 
                     # Skip if file is too small (likely decorative)
                     if os.path.getsize(img_path) < MIN_IMAGE_BYTES:
@@ -435,10 +494,58 @@ AUTH     = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
 MEDIA_EP = f"{config.NEW_SITE_URL.rstrip('/')}/wp-json/wp/v2/media"
 
 
-def upload_file(filepath: str, title: str = "") -> dict | None:
+UPLOADS = os.path.join(config.DATA_DIR, "06d_pdf_uploads.json")      # file content hash -> media item already uploaded
+
+
+def _file_hash(path: str) -> str:
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def _registry() -> dict:
+    try:
+        with open(UPLOADS, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def remember_upload(path: str, item: dict) -> None:
+    reg = _registry()
+    reg[_file_hash(path)] = {"id": item["id"], "url": item["url"]}
+    os.makedirs(config.DATA_DIR, exist_ok=True)
+    with open(UPLOADS, "w", encoding="utf-8") as f:
+        json.dump(reg, f, indent=1)
+
+
+def already_uploaded(path: str, filename: str) -> dict | None:
+    """The media item for this exact file, if the library has it: by content hash from earlier runs, else a same-named item of
+    the same byte size (covers a lost registry). Never uploads a second copy."""
+    hit = _registry().get(_file_hash(path))
+    try:
+        if hit and requests.get(f"{MEDIA_EP}/{hit['id']}", auth=AUTH, timeout=30).status_code == 200:
+            return hit
+        stem = os.path.splitext(filename)[0]
+        found = requests.get(MEDIA_EP, params={"search": stem, "per_page": 50}, auth=AUTH, timeout=30).json()
+        for m in found if isinstance(found, list) else []:
+            if (os.path.basename(m.get("source_url", "")).lower() == filename.lower()
+                    and m.get("media_details", {}).get("filesize") == os.path.getsize(path)):
+                return {"id": m["id"], "url": m["source_url"]}
+    except Exception as e:
+        log.warning(f"    duplicate check failed for {filename}: {e}")
+    return None
+
+
+def upload_file(filepath: str, title: str = "", filename: str = "") -> dict | None:
     """Upload a file to the WP media library. Returns {id, url} or None."""
     import mimetypes
-    filename = os.path.basename(filepath)
+    filename = filename or os.path.basename(filepath)
+    existing = already_uploaded(filepath, filename)
+    if existing:
+        log.info(f"    = {filename} already in the library  →  ID {existing['id']}")
+        remember_upload(filepath, existing)
+        return existing
     mime, _ = mimetypes.guess_type(filepath)
     mime = mime or "application/octet-stream"
 
@@ -458,6 +565,7 @@ def upload_file(filepath: str, title: str = "") -> dict | None:
             "url": data.get("source_url", ""),
         }
         log.info(f"    ↑ {filename}  →  ID {result['id']}")
+        remember_upload(filepath, result)
         return result
     except requests.exceptions.HTTPError as e:
         log.error(f"    Upload failed: {e} — {getattr(resp, 'text', '')[:200]}")
@@ -505,6 +613,118 @@ def build_prompt(entry: dict, extracted: dict, image_entries: list[dict]) -> str
     lines.append(f"\nEXTRACTED TEXT ({len(text.split())} words):\n{text}")
     lines.append("\nRemember: first line must be SLUG: your-slug-here, then the Gutenberg HTML.")
     return "\n".join(lines)
+
+
+def source_text_for_edit(text: str) -> str:
+    """PDF text comes with hard line wraps and end-of-line hyphens: join them so sentences read (and compare) as sentences."""
+    text = re.sub(r"(\w)-[ \t]*\n[ \t]*([a-z])", r"\1\2", text)
+    return "\n\n".join(re.sub(r"\s+", " ", para).strip() for para in re.split(r"\n\s*\n", text) if para.strip())
+
+
+def side_quote(pdf_path: str) -> tuple[str, list]:
+    """A pull quote set in the right-hand column (a box under the photo): (quote text, the pieces it came from)."""
+    try:
+        import pymupdf
+        with pymupdf.open(pdf_path) as doc:
+            for page in doc:
+                side = [b for b in page.get_text("blocks")
+                        if b[6] == 0 and b[4].strip() and b[0] > page.rect.width * 0.55]
+                text = re.sub(r"(\w)-\s*\n\s*([a-z])", r"\1\2", "\n".join(b[4].strip() for b in side))
+                text = re.sub(r"\s+", " ", text).strip()
+                if text[:1] in ('"', "\u201c", "\u201d") and len(text.split()) >= 6:
+                    return text, [tuple(round(v) for v in b[:4]) for b in side]     # by position: a body line can read the same
+    except Exception as e:
+        log.warning(f"    side quote check failed: {e}")
+    return "", []
+
+
+def quote_box(text: str) -> str:
+    import html as _html
+    return ('<!-- wp:ftj/sidebar-content {"position":"top"} -->\n<!-- wp:quote -->\n<blockquote class="wp-block-quote">'
+            f'<!-- wp:paragraph -->\n<p>{_html.escape(text, quote=False)}</p>\n<!-- /wp:paragraph --></blockquote>\n'
+            '<!-- /wp:quote -->\n<!-- /wp:ftj/sidebar-content -->')
+
+
+def block_text(pdf_path: str, skip: list = ()) -> str:
+    """Text read block by block (PyMuPDF), so a side column or pull quote stays in one piece instead of being interleaved line by
+    line with the body. The letterhead footer (address | phone | website) is left out."""
+    try:
+        import pymupdf
+        out = []
+        with pymupdf.open(pdf_path) as doc:
+            for page in doc:
+                prev = None                      # box of the last single-line piece: some PDFs store every printed line separately
+                for b in page.get_text("blocks"):
+                    t = b[4].strip()
+                    if b[6] != 0 or not t or tuple(round(v) for v in b[:4]) in skip or re.fullmatch(r"(?i)cont\.*", t) or ("5340" in t and "franketobeyjones.com" in t.lower()):
+                        continue
+                    one_line = "\n" not in t
+                    h = b[3] - b[1]
+                    # same column, directly underneath and not indented (an indent starts a new paragraph): same paragraph
+                    if one_line and prev and -h < b[1] - prev[3] < h and -30 < b[0] - prev[0] < 5:
+                        out[-1] += "\n" + t
+                    else:
+                        out.append(t)
+                    prev = b[:4] if one_line else None
+        return "\n\n".join(out)
+    except Exception as e:
+        log.warning(f"    block text extraction failed, using the plain extraction: {e}")
+        return ""
+
+
+def upload_used_images(content: str, paths: list, slug: str, title: str) -> tuple[str, list]:
+    """Upload the extracted pictures the page shows (and only those), then point the page at the library copies."""
+    used = []
+    for path in paths:
+        if path not in content:
+            continue
+        nth = len(used) + 1
+        item = upload_file(path, f"{title} — photo", filename=f"{slug}-photo{'' if nth == 1 else '-' + str(nth)}{Path(path).suffix}")
+        if not item:
+            continue
+        used.append(item)
+        block = re.search(r"<!-- wp:image\b(?:(?!<!-- /wp:image -->).)*?" + re.escape(path) + r".*?<!-- /wp:image -->", content, re.S)
+        if block:
+            old = block.group(0)
+            new = re.sub(r"<!-- wp:image(?: \{[^}]*\})? -->",
+                         '<!-- wp:image {"id":%d,"sizeSlug":"large","linkDestination":"none"} -->' % item["id"], old, count=1)
+            new = re.sub(r' class="wp-image-\d*"', "", new).replace(path, item["url"])
+            new = re.sub(r"(<img [^>]*?)\s*/>", lambda m: m.group(1) + ' class="wp-image-%d"/>' % item["id"], new, count=1)
+            content = content.replace(old, new)
+        content = content.replace(path, item["url"])
+    return content, used
+
+
+def clean_title(title: str) -> str:
+    """A page title from a PDF file name, without the file-name leftovers."""
+    t = re.sub(r"\s+(for\s+website|website)$", "", title.strip(), flags=re.I)
+    t = re.sub(r"\s+\d$", "", t)
+    t = re.sub(r"\bNot For Profit\b", "Not-For-Profit", t, flags=re.I)
+    t = re.sub(r"(?<=\s)(And|Of|For|With|The|In|To)(?=\s)", lambda m: m.group(1).lower(), t)
+    return t
+
+
+def drop_title_block(content: str, title: str) -> str:
+    """The theme prints the page title above the content, so a heading or paragraph that only repeats it is removed."""
+    import html as _html
+    norm = lambda t: re.sub(r"[^a-z0-9]+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", t)).lower()).strip()
+    pat = r"<!-- wp:(heading|paragraph)\b[^>]*-->\s*<(h[1-6]|p)\b[^>]*>(.*?)</\2>\s*<!-- /wp:\1 -->\s*"
+    return re.sub(pat, lambda m: "" if norm(m.group(3)) == norm(title) else m.group(0), content, flags=re.S)
+
+
+def drop_logo_images(paths: list) -> list:
+    """The letterhead logo is in most of these PDFs; it is not page content (config.PDF_LOGO_SIZES)."""
+    from PIL import Image
+    out = []
+    for p in paths:
+        try:
+            with Image.open(p) as im:
+                if im.size in getattr(config, "PDF_LOGO_SIZES", []):
+                    continue
+        except Exception:
+            pass
+        out.append(p)
+    return out
 
 
 def append_download_block(content: str, pdf_entry: dict) -> str:
@@ -658,6 +878,7 @@ def main():
                 d = carry.get(_pdf_key(e["url"]))
                 if d:
                     e["target_path"] = d["target_path"]
+                    e["move_only"] = d.get("move_only", False)
                     kept.append(e)
             log.info(f"  Decisions: {len(carry)} carry-over, {len(local)} local PDFs; "
                      f"{len(pdf_entries) - len(kept)} linked PDFs dropped, "
@@ -739,7 +960,7 @@ def main():
     for entry in tqdm(todo, desc="PDFs", unit="pdf"):
         url   = entry["url"]
         slug  = pdf_slug(url)
-        title = entry.get("title_hint", slug.replace("-", " ").title())
+        title = clean_title(entry.get("title_hint", slug.replace("-", " ").title()))
 
         log.info(f"\n{'─'*55}")
         log.info(f"  {title}")
@@ -756,9 +977,25 @@ def main():
         else:
             log.info(f"    Already downloaded: {local_pdf}")
 
+        if entry.get("move_only"):                       # planned path ends in .pdf: a download, not a page
+            if move_pdf_file(entry, local_pdf, dry_run or args.skip_upload):
+                ok += 1
+            else:
+                failed += 1
+            continue
+
         # 2. Extract text + images
         images_dir = os.path.join(PDF_DIR, slug)
         extracted = extract_pdf(local_pdf, images_dir)
+
+        extracted["image_paths"] = drop_logo_images(extracted.get("image_paths") or [])
+        # Pages are edited, not rewritten (config.PAGE_MODE): the price sheets have their own builder (6f_price_pages.py)
+        edit_mode = getattr(config, "PAGE_MODE", "edit") == "edit" and not entry.get("local_path")
+        quote = ""
+        if edit_mode:
+            quote, quote_pieces = side_quote(local_pdf)
+            blocks = block_text(local_pdf, quote_pieces) if extracted["method"] == "pdfplumber" else ""
+            extracted["text"] = source_text_for_edit(blocks or extracted["text"])
 
         if extracted["page_count"]:
             log.info(f"    {extracted['page_count']} pages")
@@ -800,26 +1037,54 @@ def main():
                     time.sleep(0.2)
 
             # Upload extracted images
-            for img_path in (extracted["image_paths"] if use_extracted and not hero_id else []):
+            for img_path in (extracted["image_paths"] if use_extracted and not hero_id and not edit_mode else []):
                 img_name = Path(img_path).stem.replace("_", " ").title()
-                img_result = upload_file(img_path, f"{title} — {img_name}")
+                nth = len(image_entries) + 1                       # a readable file name instead of img_1_22.png
+                img_result = upload_file(img_path, f"{title} — photo",
+                                         filename=f"{slug}-photo{'' if nth == 1 else '-' + str(nth)}{Path(img_path).suffix}")
                 if img_result:
                     image_entries.append(img_result)
                     time.sleep(0.2)
-        elif extracted["image_paths"] and use_extracted and not hero_id:
-            # Dry run: use local paths as placeholders
+        if extracted["image_paths"] and use_extracted and not hero_id and (dry_run or args.skip_upload or edit_mode):
+            # local paths as placeholders (edit mode uploads afterwards, only what the page uses)
             for img_path in extracted["image_paths"]:
                 image_entries.append({"id": "", "url": img_path})
 
         # 4. Generate page via Claude
         prompt = build_prompt(entry, extracted, image_entries)
         log.info(f"  Calling {active_model_label()} …")
-        rewritten, suggested_slug = call_anthropic(SYSTEM_PROMPT, prompt)
+        if edit_mode:
+            system = _rewrite_mod().build_system_prompt()
+            rewritten, suggested_slug = call_anthropic(system, prompt, temperature=0.1,
+                                                       max_tokens=getattr(config, "PAGE_MAX_TOKENS", 8192))
+        else:
+            rewritten, suggested_slug = call_anthropic(SYSTEM_PROMPT, prompt)
 
         if not rewritten:
             log.error("  ✗ API returned nothing — skipping")
             failed += 1
             continue
+
+        held, fidelity = False, {}
+        if edit_mode:                     # same gate as the pages: put the source's words back, drop invented sentences
+            import page_fidelity
+            broken = page_fidelity.balance_problems(rewritten)
+            rewritten, result_r, held, info = page_fidelity.enforce(
+                system, prompt, rewritten, extracted["text"],
+                lambda s_, p_: call_anthropic(s_, p_, temperature=0.1, max_tokens=getattr(config, "PAGE_MAX_TOKENS", 8192)),
+                retries=getattr(config, "PAGE_EDIT_RETRIES", 0), log=log)
+            held = held or bool(broken)
+            fidelity = {k: v for k, v in result_r.items() if k != "detail"}
+            (log.warning if held else log.info)(f"  fidelity {page_fidelity.summary_line(result_r)}" + ("   -> HELD (will not be posted)" if held else ""))
+
+        rewritten = re.sub(r"<!-- wp:quote[^>]*-->\s*<blockquote[^>]*>\s*</blockquote>\s*<!-- /wp:quote -->\s*", "", rewritten)
+
+        rewritten = drop_title_block(rewritten, title)
+        if edit_mode and not dry_run and not args.skip_upload and not held:
+            rewritten, used = upload_used_images(rewritten, extracted["image_paths"], slug, title)
+            image_entries = used
+        if quote:
+            rewritten = quote_box(quote) + "\n\n" + rewritten
 
         # Resolve slug
         final_slug = suggested_slug or slug
@@ -871,6 +1136,8 @@ def main():
             "images_extracted":  len(extracted["image_paths"]),
             "images_uploaded":   len([e for e in image_entries if e.get("id")]),
             "hero_image_id":     hero_id,
+            "fidelity":          fidelity,
+            "held":              held,
             "pdf_wp_id":         pdf_media.get("id"),
             "pdf_wp_url":        pdf_media.get("url", ""),
             "post_id":           None,
@@ -885,7 +1152,7 @@ def main():
         ok += 1
 
         # 6. POST to WP
-        if not dry_run:
+        if not dry_run and not held:
             parent_id = 0
             if target_path:
                 try:

@@ -120,6 +120,16 @@ def main():
     if not any(o[1].lower() == "/blog" for o in out) and "/blog" not in new_of and blog_index != "/blog":
         out.append(("", "/blog", blog_index, "old blog path -> blog index"))
 
+    # download-only PDFs (6d_pdf_pages.py moved them): the old address and the planned one both go to the library copy
+    files_f = os.path.join(config.DATA_DIR, "06d_pdf_files.json")
+    if os.path.exists(files_f):
+        with open(files_f, encoding="utf-8") as f:
+            for old_url, rec in json.load(f).items():
+                media = path_of(rec["media_url"])
+                for src in (path_of(old_url), rec["target_path"]):
+                    out.append((old_url, src, media, "download PDF -> media library"))
+                    known_new.add(media)
+
     out = [o for o in out if o[1].lower() != o[2].lower()]
     final = {o[1].lower(): o[2] for o in out}       # flatten chains: old -> A -> B becomes old -> B
     flat = []

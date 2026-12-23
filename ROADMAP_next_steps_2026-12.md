@@ -138,3 +138,14 @@ Posted by `post_drafts.py` (scratchpad). Existing pages updated in place; new on
 - Pages 1120, 1131 and 1128 sit at the root with placeholder slugs; final paths come from the remap at the big run.
 - 33 (the dismissed `/living-options/memory-care` hub) was skipped: held by the gate for a "lost 2024".
 - Review block: confirm a logged-out visitor does not see the "REVIEW ONLY" block (page 34 has one).
+
+## Enhance step: what to verify when we get to it (noted 2026-12-23)
+- [ ] For a sample across page types (page, price page, blog, PDF page), compare three versions side by side: live site, converted draft, enhanced draft. Check what differs and that nothing factual changed.
+
+## PDF pages (2026-12-23)
+- [x] Edit mode and fact gate; block-order text extraction, side quotes in the sidebar, logo dropped, photo orientation.
+- [x] No duplicate uploads on re-runs (identical files are reused; only pictures the page shows are uploaded).
+- [x] A planned path ending in `.pdf` is a download: the file moves to the media library, no page, and the redirects point at it.
+- [x] Export merge (floor plans, forms, brochures) applied to the CSVs; one-time update added to the dashboard.
+- [ ] 38 PDFs are marked carry-over (4 download-only); 6 are posted as drafts. Run the rest and read each once (the fact gate cannot catch text extracted in the wrong order).
+- [ ] Check that the floor-plan PDFs (mostly drawings) convert sensibly before running them all.

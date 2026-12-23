@@ -346,6 +346,7 @@ PDF_PAGE_IMAGES = {
     "/pricing/garden-apartments-2027": 137, # aerial-view-residential-complex
 }
 PDF_UPLOAD_LOCAL = False          # True = also upload the price-sheet PDFs and add a "Download the original PDF" block
+PDF_LOGO_SIZES = [(515, 202)]        # the FTJ letterhead logo repeated in the carry-over PDFs: never added to a page
 PDF_EXTRACT_IMAGES_LOCAL = False  # True = upload images extracted from the price-sheet PDFs (scanned sheets: a snapshot of the page)
 
 
