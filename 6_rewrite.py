@@ -24,6 +24,7 @@ Outputs:
 
 import argparse
 import csv
+import html
 import json
 import os
 import re
@@ -164,6 +165,19 @@ def build_prompt(page: dict, live_content: dict | None, media_map: dict) -> str:
 # call_anthropic → imported from rewrite_utils
 
 
+_TRACK = re.compile(r"^(utm_.*|gclid|gbraid|wbraid|fbclid|gad_.*|landingreferrer|referrer_domain|rb_.*|roobrikutk|msclkid|mc_[ce]id)$", re.I)
+
+
+def clean_tracking(url: str) -> str:
+    """Drop advertising / tracking query parameters from an address. Long tracking strings are what a model most often garbles."""
+    from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+    p = urlsplit(url)
+    if not p.query:
+        return url
+    q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not _TRACK.match(k)]
+    return urlunsplit((p.scheme, p.netloc, p.path, urlencode(q), p.fragment))
+
+
 def classify_category(title: str, body: str) -> str:
     """One short model call: which of the blog categories fits (config.CATEGORY_MAP names). Falls back to Uncategorized."""
     names = [n for n in config.CATEGORY_MAP if n != "Uncategorized"]
@@ -222,6 +236,13 @@ def finish_blog(rewritten: str, page: dict, src_links: list | None, body_text: s
         log.info(f"  Links: {chk['source']} in the source, {chk['output']} in the output, {len(chk['missing'])} missing, {len(chk['extra'])} not in the source")
         for l in chk["missing"]:
             log.warning(f"    MISSING link: [{l['kind']}] {l['text'][:50]!r} -> {l['abs'][:90]}")
+        for h in chk["extra"]:                                   # a link the model invented: keep the words, drop the link
+            if "wp-block-button" in rewritten and f'href="{h}"' in rewritten and 'wp-block-button__link' in rewritten[max(0, rewritten.find(f'href="{h}"') - 80): rewritten.find(f'href="{h}"')]:
+                continue                                         # a button we added ourselves (repaired related link)
+            new = re.sub(r'<a\b[^>]*href="%s"[^>]*>(.*?)</a>' % re.escape(h), r"\1", rewritten, flags=re.S)
+            if new != rewritten:
+                rewritten = new
+                log.info(f"  Removed a link that is not in the source: {h[:80]}")
         info["link_check"] = {k: chk[k] for k in ("source", "output")} | {"missing": [l["abs"] for l in chk["missing"]]}
     rewritten, _vids = sidebar_layout.shorten_video_buttons(rewritten, getattr(config, "VIDEO_LABEL_MAX", 28))
     if getattr(config, "PARAGRAPH_MAX_SENTENCES", 0):
@@ -257,13 +278,15 @@ def wp_category_id(name: str) -> int:
     cid = 1
     try:
         r = requests.get(base, params={"search": name, "per_page": 20}, auth=auth, timeout=20)
-        hit = next((c for c in r.json() if c.get("name", "").lower() == name.lower()), None) if r.ok else None
+        hit = next((c for c in r.json() if html.unescape(c.get("name", "")).lower() == name.lower()), None) if r.ok else None
         if hit:
             cid = hit["id"]
         elif name != "Uncategorized":
             r = requests.post(base, json={"name": name}, auth=auth, timeout=20)
             if r.ok:
                 cid = r.json()["id"]
+            elif isinstance(r.json(), dict) and r.json().get("data", {}).get("term_id"):     # it already exists under another spelling
+                cid = int(r.json()["data"]["term_id"])
     except Exception as e:
         log.warning(f"    category lookup failed for '{name}': {e}")
     _cat_cache[name] = cid
@@ -603,6 +626,9 @@ def main():
             # the old blog sidebar's category list and the lightbox "x" were extracted as text: they are not part of the post
             bt = re.sub(r"(?:\s*\[[^\]]*\]\(https?://[^)]*/(?:blog/)?(?:category|tag)/[^)]*\))+", " ", live_content["body_text"])
             live_content["body_text"] = re.sub(r"\s+[xX]\s*$", "", bt).strip()
+            live_content["body_text"] = re.sub(r"\]\((https?://[^)\s]+)\)", lambda m: "](" + clean_tracking(m.group(1)) + ")", live_content["body_text"])
+            for l in live_content.get("links", []):
+                l["abs"] = clean_tracking(l["abs"]); l["href"] = clean_tracking(l["href"])
             live_content["links"] = [l for l in live_content.get("links", [])
                                      if "/category/" not in l["abs"] and "/tag/" not in l["abs"]]
             if not page.get("image_urls"):
@@ -627,6 +653,17 @@ def main():
             log.error("  ✗ API returned nothing — skipping")
             failed += 1
             continue
+        for _try in range(2):                                   # a cut-off or broken answer: ask once more, then hold the post
+            bad = page_fidelity.balance_problems(rewritten)
+            if not bad:
+                break
+            log.warning(f"  answer has broken markup ({'; '.join(bad[:3])}) - asking again")
+            again, _s = call_anthropic(SYSTEM_PROMPT, prompt)
+            if again:
+                rewritten = again
+        held = bool(page_fidelity.balance_problems(rewritten))
+        if held:
+            log.error("  ✗ markup still broken after a retry: HELD (saved, not posted)")
 
         # 3. Final slug: the remap's fixed path wins; the model's suggestion only when the remap has none
         fallback_slug = page.get("new_slug", "") or slug_from_url(url)
@@ -671,7 +708,9 @@ def main():
         ok += 1
 
         # 6. POST to new site as a WP post
-        if not dry_run:
+        if held:
+            result["held"] = True                                # broken markup: never posted
+        if not dry_run and not held:
             post_id = post_to_new_site(page, rewritten)
             if post_id:
                 result["post_id"]   = post_id
