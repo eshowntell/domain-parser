@@ -149,3 +149,22 @@ Posted by `post_drafts.py` (scratchpad). Existing pages updated in place; new on
 - [x] Export merge (floor plans, forms, brochures) applied to the CSVs; one-time update added to the dashboard.
 - [ ] 38 PDFs are marked carry-over (4 download-only); 6 are posted as drafts. Run the rest and read each once (the fact gate cannot catch text extracted in the wrong order).
 - [ ] Check that the floor-plan PDFs (mostly drawings) convert sensibly before running them all.
+
+## Stubs and planned addresses (2026-12-23)
+- [x] Permalinks on ftj2027: `/community/blog/%postname%/`. A STUB draft sits at every planned address (`python 7e_stubs.py --apply`, safe to repeat); the pipeline fills STUBs in place and leaves built pages alone unless `--overwrite` (`--force` for PDF pages).
+- [ ] The page rewriter only loads the 5 pages in `06c_decisions_pages.json`; make it load every kept page from the prep exports before the big run.
+- [ ] `is-it-time-to-downsize` (32) and the old FAQ address are not in the navigation map: decide where they go.
+
+## Yoast carry-over (decided 2026-12-23)
+- [ ] Plugin addition so the pipeline can write Yoast title and description; Yoast first-time configuration can be done before the domain is known.
+- [ ] Copy descriptions; replace price amounts with "price information"; flag phone numbers and retired facts. Copy only hand-written SEO titles, and only where the page title is unchanged.
+- [ ] Enhance phase should also write or improve Yoast data.
+
+## Handoff to the host (end of project: they import our exported ftj2027 and swap the domain)
+- [ ] **Search engines must not be blocked** (Settings > Reading). Raise this at the end.
+- [ ] Replace or remove the borrowed ACF Pro licence; delete the pipeline's app password.
+- [ ] No `STUB:` pages or review-only blocks left; publish the drafts.
+- [ ] Load redirects into the Redirection plugin before export.
+- [ ] After the domain swap: run Yoast's SEO data optimization.
+- [ ] Tracking: GTM-NTDPMRG, GA G-WT1NXQ06QC, CallRail company 409118149, Google site verification (seen site-wide on the old site); CallRail number swapping and any form or URL goals need checking.
+

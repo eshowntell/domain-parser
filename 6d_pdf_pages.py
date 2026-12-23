@@ -1159,7 +1159,17 @@ def main():
                     parent_id = _rewrite_mod().ensure_parent_chain("", False, target_path)
                 except Exception as e:
                     log.warning(f"    Could not build the parent pages for {target_path}: {e}")
-            post_id = post_page(title, final_slug, rewritten, parent_id, prev_id)
+            there = None
+            if target_path and not prev_id:                  # fill the STUB at the planned address
+                import wp_paths
+                there = wp_paths.find(target_path)
+                if there and (wp_paths.is_stub(there) or args.force):
+                    prev_id, there = there["id"], None
+            if there:
+                log.warning(f"    NOT posted: {target_path} already has a built page (ID {there['id']}); use --force")
+                post_id = None
+            else:
+                post_id = post_page(title, final_slug, rewritten, parent_id, prev_id)
             if post_id:
                 result["post_id"]   = post_id
                 result["posted_at"] = datetime.utcnow().isoformat() + "Z"

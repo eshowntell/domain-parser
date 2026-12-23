@@ -51,6 +51,7 @@ import link_tools
 import sidebar_layout
 import theme_lint
 import page_fidelity
+import wp_paths
 
 log = setup_logging("6_rewrite")
 
@@ -296,6 +297,9 @@ def wp_category_id(name: str) -> int:
 _cat_cache: dict = {}
 
 
+OVERWRITE = False          # --overwrite: replace posts that are already built, not only STUBs
+
+
 def post_to_new_site(page: dict, rewritten_html: str) -> int | None:
     """POST a rewritten blog post to the new WP site via REST API.
     Always targets /wp-json/wp/v2/posts (not pages).
@@ -348,8 +352,11 @@ def post_to_new_site(page: dict, rewritten_html: str) -> int | None:
 
     auth = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
     try:
-        ex = requests.get(endpoint, params={"slug": new_slug, "status": "any", "_fields": "id"}, auth=auth, timeout=20).json()
+        ex = requests.get(endpoint, params={"slug": new_slug, "status": "any", "context": "edit"}, auth=auth, timeout=20).json()
         if isinstance(ex, list) and ex:                         # already there: update in place, never a duplicate
+            if not wp_paths.is_stub(ex[0]) and not OVERWRITE:
+                log.warning(f"    NOT posted: {new_slug} is already a built post (ID {ex[0]['id']}); use --overwrite to replace it")
+                return None
             endpoint = f"{endpoint}/{ex[0]['id']}"
     except Exception:
         pass
@@ -525,7 +532,11 @@ def main():
                         help="Process a single post by its path (e.g. /blog/my-post)")
     parser.add_argument("--source", choices=["local", "live"], default=None,
                         help="Override source: 'local' = PHASE2_SOURCE_URL, 'live' = production")
+    parser.add_argument("--overwrite", action="store_true",
+                        help="Replace a post that is already built (default: only STUB or missing posts are written)")
     args = parser.parse_args()
+    global OVERWRITE
+    OVERWRITE = args.overwrite
 
     source_base = config.SITE_URL if args.source == "live" else config.PHASE2_SOURCE_URL
     dry_run = not args.post

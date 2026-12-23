@@ -26,6 +26,7 @@ Outputs
 
 import argparse
 import csv
+import importlib
 import json
 import os
 import re
@@ -52,6 +53,7 @@ from rewrite_utils import (
 from money_edits import apply_edits, expand_buttons, leftover_tokens, load_edits
 import embeds
 import sidebar_layout
+import wp_paths
 
 log = setup_logging("6_rewrite_pages")
 
@@ -196,78 +198,16 @@ def extract_content_from_html(html: str, page_url: str = "") -> dict:
     return _extract_content(html, headings_as_str=True, keep_links=True, page_url=page_url)
 
 
-def get_or_create_parent(slug: str, title: str, grandparent_id: int = 0) -> int:
-    """
-    Return the WP page ID for a slug. If it doesn't exist, create a stub page.
-    Results are cached in _slug_cache.
-    """
-    if slug in _slug_cache:
-        return _slug_cache[slug]
-
-    # Check WP
-    try:
-        resp = requests.get(
-            f"{config.NEW_SITE_URL.rstrip('/')}/wp-json/wp/v2/pages",
-            params={"slug": slug, "per_page": 1, "status": "any"},
-            auth=(config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD),
-            timeout=15,
-        )
-        results = resp.json()
-        if results and isinstance(results, list):
-            pid = results[0].get("id", 0)
-            if pid:
-                _slug_cache[slug] = pid
-                log.info(f"    Parent exists: /{slug}  (ID {pid})")
-                return pid
-    except Exception as e:
-        log.warning(f"    Parent lookup failed for '{slug}': {e}")
-
-    # Create stub
-    payload = {
-        "title":   title,
-        "slug":    slug,
-        "content": f"<!-- wp:paragraph --><p>{title}</p><!-- /wp:paragraph -->",
-        "status":  "draft",
-    }
-    if grandparent_id:
-        payload["parent"] = grandparent_id
-    try:
-        resp = requests.post(
-            f"{config.NEW_SITE_URL.rstrip('/')}/wp-json/wp/v2/pages",
-            json=payload,
-            auth=(config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD),
-            timeout=30,
-        )
-        resp.raise_for_status()
-        pid = resp.json().get("id", 0)
-        _slug_cache[slug] = pid
-        log.info(f"    Created stub: /{slug}  (ID {pid})")
-        return pid
-    except Exception as e:
-        log.error(f"    Could not create stub for '{slug}': {e}")
-        return 0
-
-
 def ensure_parent_chain(url: str, dry_run: bool, target_path: str = "") -> int:
     """
-    Walk the full URL path and ensure every intermediate page exists.
-    Returns the direct parent ID for the given URL.
-    Returns 0 if root-level or dry-run.
+    ID of the direct parent for the page at this address, creating STUB pages for missing ancestors.
+    Returns 0 for a root-level page or a dry-run.
     """
-    # target_path (from 6c_stamp_targets.py) = where the page will live; blank = same path as the source URL
-    parts = (target_path or urlparse(url).path).strip("/").split("/")
-    if len(parts) <= 1:
-        return 0  # root-level page, no parent needed
-    if dry_run:
-        return 0  # don't create stubs in dry-run
-
-    parent_id = 0
-    for i in range(len(parts) - 1):
-        slug  = parts[i]
-        title = slug.replace("-", " ").title()
-        parent_id = get_or_create_parent(slug, title, parent_id)
-
-    return parent_id
+    # target_path (from 6c_stamp_targets.py) or the navigation map says where the page will live
+    parts = wp_paths.planned_for(url, target_path).strip("/").split("/")
+    if len(parts) <= 1 or dry_run:
+        return 0
+    return wp_paths.ensure("/".join(parts[:-1]))
 
 
 def load_pages_from_csv(csv_path: str) -> list[dict]:
@@ -296,6 +236,20 @@ def load_pages_from_csv(csv_path: str) -> list[dict]:
             })
     log.info(f"  Loaded {len(pages)} pages from {csv_path}")
     return pages
+
+
+def page_from_extract(path: str) -> dict | None:
+    """A page entry for one page of the extract that is not in the decisions export (single-page runs with --url)."""
+    with open(os.path.join(config.DATA_DIR, "02_content.json"), encoding="utf-8") as f:
+        hit = next((p for p in json.load(f) if urlparse(p["url"]).path.rstrip("/") == path), None)
+    if not hit:
+        return None
+    p6c = importlib.import_module("6c_prep_pages")
+    kind = p6c.detect_page_type(hit["url"], hit.get("title", ""), "")
+    cfg = p6c.PAGE_TYPE_CONFIG.get(kind, p6c.PAGE_TYPE_CONFIG["generic"])
+    return {"url": hit["url"], "new_slug": path.split("/")[-1], "new_title": hit.get("title", ""), "page_type": kind,
+            "layout_hint": cfg.get("layout_hint", ""), "css_classes": cfg.get("css_classes", []),
+            "extra_blocks": cfg.get("extra_blocks", []), "note": cfg.get("note", ""), "target_path": ""}
 
 
 def load_pages_from_decisions(json_path: str) -> tuple[list[dict], str]:
@@ -359,7 +313,7 @@ def build_prompt(page: dict, media_map: dict) -> str:
 # call_anthropic → imported from rewrite_utils
 
 
-def post_to_new_site(page: dict, content: str, parent_id: int) -> int | None:
+def post_to_new_site(page: dict, content: str, parent_id: int, overwrite: bool = False) -> int | None:
     ok, reason = validate_content(content)
     if not ok:
         log.error(f"    Refusing to post — {reason}")
@@ -367,16 +321,12 @@ def post_to_new_site(page: dict, content: str, parent_id: int) -> int | None:
 
     title    = page.get("new_title") or page.get("title", "Untitled")
     new_slug = (page.get("new_slug") or slug_from_path_segment(page["url"])).strip("/")
-    endpoint = f"{config.NEW_SITE_URL.rstrip('/')}/wp-json/wp/v2/pages"
-
     payload = {
         "title":   title,
         "content": content,
         "status":  config.PHASE2_POST_STATUS,
         "slug":    new_slug,
     }
-    if parent_id:
-        payload["parent"] = parent_id
     if getattr(config, "PAGE_TEMPLATE", ""):          # e.g. the theme's "Full" template (no sidebar)
         payload["template"] = config.PAGE_TEMPLATE
 
@@ -384,20 +334,13 @@ def post_to_new_site(page: dict, content: str, parent_id: int) -> int | None:
     if modified and len(modified) == 10:
         payload["date"] = modified + "T00:00:00"
 
+    path = wp_paths.planned_for(page.get("url", ""), page.get("target_path", ""))
     try:
-        resp = requests.post(
-            endpoint,
-            json=payload,
-            auth=(config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD),
-            timeout=30,
-        )
-        resp.raise_for_status()
-        data    = resp.json()
-        post_id = data.get("id")
-        link    = data.get("link", f"/{new_slug}")
-        # Cache slug → ID so deeper children can find this as their parent
-        _slug_cache[new_slug] = post_id
-        log.info(f"    → Posted {link}  (ID {post_id})")
+        post_id, how = wp_paths.save_page(path, payload, overwrite)      # fills the STUB at the planned address
+        if how == "kept":
+            log.warning(f"    NOT posted: {path} already has a built page (ID {post_id}); use --overwrite to replace it")
+            return None
+        log.info(f"    → {how} {path}  (ID {post_id})")
         return post_id
     except requests.exceptions.HTTPError as e:
         log.error(f"    WP POST failed: {e} — {getattr(resp, 'text', '')[:300]}")
@@ -430,6 +373,8 @@ def main():
                     help="Process a single page by its path")
     ap.add_argument("--force",  action="store_true",
                     help="Reprocess pages that already have a JSON")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="Replace a page that is already built (default: only STUB or missing pages are written)")
     args = ap.parse_args()
 
     dry_run = not args.post
@@ -471,7 +416,8 @@ def main():
 
     if args.url:
         target = args.url.rstrip("/")
-        todo = [p for p in pages if urlparse(p.get("url", "")).path.rstrip("/") == target]
+        target = urlparse(target).path.rstrip("/")           # a full address or just the path
+        todo = [p for p in pages if urlparse(p.get("url", "")).path.rstrip("/") == target] or [p for p in [page_from_extract(target)] if p]
         if not todo:
             log.error(f"No page found matching path '{args.url}'")
             sys.exit(1)
@@ -767,7 +713,7 @@ def main():
         if not dry_run and fidelity_held and getattr(config, "PAGE_HOLD_ON_FIDELITY", True):
             log.warning("  HELD: the page still differs from its source text; not posted. See data/06_fidelity/" + fallback_slug + ".json")
         elif not dry_run:
-            post_id = post_to_new_site(page, rewritten, parent_id)
+            post_id = post_to_new_site(page, rewritten, parent_id, args.overwrite)
             if post_id:
                 result["post_id"]   = post_id
                 result["posted_at"] = datetime.utcnow().isoformat() + "Z"
