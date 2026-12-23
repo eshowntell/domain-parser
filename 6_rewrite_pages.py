@@ -54,6 +54,7 @@ from money_edits import apply_edits, expand_buttons, leftover_tokens, load_edits
 import embeds
 import sidebar_layout
 import wp_paths
+import videos
 
 log = setup_logging("6_rewrite_pages")
 
@@ -714,6 +715,16 @@ def main():
             rewritten, n_forms = sidebar_layout.add_form_placeholders(rewritten, page["gravity_forms"])
             log.info(f"  Gravity form placeholder block(s) added: {n_forms}")
 
+        page_videos = videos.capture(fetch_page_html(url) or "")     # not in the text the model sees; see videos.py
+        if page_videos:
+            rewritten, unplaced = videos.place(rewritten, page_videos)
+            log.info(f"  Videos from the old page: {len(page_videos)} added as players")
+            for v in unplaced:
+                log.warning(f"    video put at the end (the text before it was not found): {v['url']}")
+            if videos.missing(rewritten, page_videos):
+                fidelity_held = True
+                log.warning("  HELD: a video from the old page is missing from the output")
+
         if review_sentences and getattr(config, "PAGE_REVIEW_BLOCK", True):
             import html as _html
             items = "".join(f"<!-- wp:list-item --><li>{_html.escape(s)}</li><!-- /wp:list-item -->" for s in review_sentences)
@@ -757,6 +768,7 @@ def main():
             "link_check":        link_check,
             "fidelity":          fidelity_short,
             "fidelity_held":     fidelity_held,
+            "videos":            len(page_videos),
             "page_mode":         getattr(config, "PAGE_MODE", "edit"),
         }
 
