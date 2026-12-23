@@ -238,18 +238,53 @@ def load_pages_from_csv(csv_path: str) -> list[dict]:
     return pages
 
 
-def page_from_extract(path: str) -> dict | None:
-    """A page entry for one page of the extract that is not in the decisions export (single-page runs with --url)."""
-    with open(os.path.join(config.DATA_DIR, "02_content.json"), encoding="utf-8") as f:
-        hit = next((p for p in json.load(f) if urlparse(p["url"]).path.rstrip("/") == path), None)
-    if not hit:
-        return None
+def page_entry(hit: dict, slug: str, target_path: str = "") -> dict:
+    """The rewriter's page entry for one page of the extract."""
     p6c = importlib.import_module("6c_prep_pages")
     kind = p6c.detect_page_type(hit["url"], hit.get("title", ""), "")
     cfg = p6c.PAGE_TYPE_CONFIG.get(kind, p6c.PAGE_TYPE_CONFIG["generic"])
-    return {"url": hit["url"], "new_slug": path.split("/")[-1], "new_title": hit.get("title", ""), "page_type": kind,
+    return {"url": hit["url"], "new_slug": slug, "new_title": hit.get("title", ""), "page_type": kind,
             "layout_hint": cfg.get("layout_hint", ""), "css_classes": cfg.get("css_classes", []),
-            "extra_blocks": cfg.get("extra_blocks", []), "note": cfg.get("note", ""), "target_path": ""}
+            "extra_blocks": cfg.get("extra_blocks", []), "note": cfg.get("note", ""), "target_path": target_path}
+
+
+def extract_by_path() -> dict:
+    with open(os.path.join(config.DATA_DIR, "02_content.json"), encoding="utf-8") as f:
+        return {wp_paths.clean(urlparse(p["url"]).path): p for p in json.load(f) if "?" not in p["url"]}
+
+
+def load_keepers() -> list[dict]:
+    """
+    Every kept page in the navigation map export, with its planned address. Blog posts (6_rewrite.py), the blog hub
+    and the home page are left out; "page needed" entries have no old page to edit.
+    """
+    content = extract_by_path()
+    kept, missing = [], []
+    for path, r in wp_paths.plan().items():
+        old = r["old_path"]
+        if r["kind"] != "kept" or old == "/" or old.startswith("/blog/") or path == "/community/blog":
+            continue
+        if old in content:
+            kept.append((path, content[old]))
+        else:
+            missing.append(old)
+    names = {path: path.strip("/").split("/") for path, _ in kept}
+    pages = []
+    for path, hit in kept:                                   # the slug also names the saved JSON, so keep it unique
+        parts, n = names[path], 1
+        while n < len(parts) and sum(other[-n:] == parts[-n:] for other in names.values()) > 1:
+            n += 1
+        pages.append(page_entry(hit, "-".join(parts[-n:]), path))
+    log.info(f"  Loaded {len(pages)} kept pages from the navigation map")
+    for old in missing:
+        log.warning(f"  Kept page not in the extract: {old}")
+    return pages
+
+
+def page_from_extract(path: str) -> dict | None:
+    """A page entry for one page of the extract that is not on the keeper list (single-page runs with --url)."""
+    hit = extract_by_path().get(wp_paths.clean(path))
+    return page_entry(hit, path.split("/")[-1]) if hit else None
 
 
 def load_pages_from_decisions(json_path: str) -> tuple[list[dict], str]:
@@ -365,8 +400,10 @@ def main():
     ap = argparse.ArgumentParser(description="Phase 2: AI page rewriter")
     ap.add_argument("--post",   action="store_true",
                     help="POST pages to new site (default: dry-run)")
-    ap.add_argument("--limit",  type=int, default=0,
+    ap.add_argument("--limit",  type=int, default=config.PHASE2_LIMIT,
                     help="Max pages to process this run (0 = no limit)")
+    ap.add_argument("--list",   action="store_true",
+                    help="List the pages that would be processed, then stop (no AI calls, nothing written)")
     ap.add_argument("--type",   type=str, default=None,
                     help="Only process pages of this type (e.g. team, faq)")
     ap.add_argument("--url",    type=str, default=None,
@@ -388,14 +425,17 @@ def main():
 
     # ── Load pages ───────────────────────────────────────────────
     theme_context = ""
-    if os.path.exists(DECISIONS_FILE):
-        log.info(f"  Input: {DECISIONS_FILE}")
-        pages, theme_context = load_pages_from_decisions(DECISIONS_FILE)
+    if os.path.exists(DECISIONS_FILE):                       # only its theme notes are used when the exports exist
+        old_pages, theme_context = load_pages_from_decisions(DECISIONS_FILE)
+    if wp_paths.plan():
+        pages = load_keepers()
+    elif os.path.exists(DECISIONS_FILE):
+        pages = old_pages
     elif os.path.exists(KEEPER_CSV):
-        log.warning(f"  Input: {KEEPER_CSV} (legacy fallback — run 6c_prep_pages.py to fix this)")
+        log.warning(f"  Input: {KEEPER_CSV} (legacy fallback)")
         pages = load_pages_from_csv(KEEPER_CSV)
     else:
-        log.error(f"  No input found. Expected {DECISIONS_FILE} — run 6c_prep_pages.py first.")
+        log.error("  No input found. Export ftj_navigation_map.csv from the dashboard first.")
         sys.exit(1)
 
     system_prompt = build_system_prompt(theme_context)
@@ -426,7 +466,15 @@ def main():
         todo = [p for p in todo if p.get("page_type") == args.type]
         log.info(f"  Filtered to type '{args.type}': {len(todo)} pages")
 
-    if not args.force:
+    if not dry_run and not args.overwrite:                  # already built on the site: do not spend an AI call on it
+        before = len(todo)
+        todo = [p for p in todo
+                if not (hit := wp_paths.find(wp_paths.planned_for(p.get("url", ""), p.get("target_path", ""))))
+                or wp_paths.is_stub(hit)]
+        if before - len(todo):
+            log.info(f"  Skipping {before - len(todo)} pages already built on the site (--overwrite to redo)")
+
+    if not args.force and dry_run:
         before = len(todo)
         todo = [p for p in todo
                 if not os.path.exists(
@@ -446,6 +494,12 @@ def main():
     if not todo:
         log.info("Nothing to process.")
         sys.exit(0)
+
+    if args.list:
+        for p in todo:
+            log.info(f"  {p.get('page_type', ''):14} {p.get('target_path') or urlparse(p['url']).path}")
+        log.info(f"  {len(todo)} pages listed; nothing processed.")
+        return
 
     log.info(f"\nProcessing {len(todo)} pages (shallowest first) …\n")
 

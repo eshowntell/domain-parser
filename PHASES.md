@@ -14,6 +14,33 @@ Status below is my reading of the files in `data/` and `output/` and of what we 
 
 ---
 
+## Cleared so far (as of 2026-12-23)
+
+**This table is the current status.** The phase sections below keep the detailed checks; where an older status line there disagrees, this table wins.
+"Sampled" means it works on a few items that were looked at, not that it has been run across the site.
+
+| Stage | Status | What is left |
+|---|---|---|
+| Setup | done | ACF Pro is a borrowed licence copy: replace or remove before handoff |
+| Audit and keeper decisions | exports in `prep-phase-data-output/`; the dashboard is the source of truth | phone replacement rule; `price-keepers` and `phone-keepers` checks |
+| Keeper loading (pages) | built: 142 kept pages load from the navigation map (`--list` to see them) | 20 of them have under 40 words of text (forms, video, hub pages): check how they come out |
+| Stubs and planned addresses | done: STUB at every planned address; filling in place tested on one page | |
+| Pages | sampled | more table, list and no-sidebar pages; most kept pages not run |
+| "Page needed" entries with no source | stubs only | no way to build them yet |
+| Price pages | 7 drafts | check prices against the PDFs before publishing |
+| Blogs | 20 of 49 posted as drafts | the other 29; 11 `bold-timeline` posts by hand |
+| Merges (`combine`) | not run; no two kept posts share a cluster | |
+| PDF pages | sampled: 6 drafts; 10 download-only files in the library | 22 still to run; read each once |
+| Media | site media uploaded; re-runs do not duplicate | alt text on newer uploads is a placeholder |
+| Embeds (Roobrik) | one page | check the other survey pages |
+| Retired facts, leftover prices | not built | a rule, and a hold for a leftover dollar amount |
+| Internal links | link check per page only | rewrite to planned paths, then walk every link |
+| Redirects | list built | never tested on a site |
+| Yoast carry-over | not built | see the roadmap |
+| Enhance | on hold until blogs are happy | compare live, converted and enhanced |
+| Schema | not run on the new theme | |
+| Menus, footer, homepage | not built | footer by hand |
+
 ## Phase 0: Setup
 `config.py`, `.env` (sites, credentials, LLM provider). **Status: done, re-checked 2026-12-15.**
 - [x] `SITE_URL` = `http://alpha.local` (old content mirror), `NEW_SITE_URL` = `http://ftj2027.local`, user `erik`, application password in `.env`
@@ -58,7 +85,7 @@ Run steps: `media-download` `manifest` `run-phoso` (manual) `reconcile` `reconci
 
 ## Phase 2c: Content
 Run steps: `combine` `rewrite-blogs` `rewrite-pages` `pdf` `enhance`. Scripts `6_rewrite_pages.py` `6_rewrite.py` `6c_combine.py` `6d_pdf_pages.py` `ai_enhance_pages.py` `upload_pages.py`.
-**Status: `rewrite-pages` built and verified by eye on one page (2026-12-15); everything else not run on the new theme.**
+**Status: see "Cleared so far" above.** Pages are edited, not rewritten (`PAGE_MODE = "edit"`); the fidelity gate holds pages that differ.
 The prompts and page types still describe a theme we did not get; see `THEME_MISMATCHES.md` for the full list (the `ftj-*` classes, the colors, the page types, the pricing and quiz instructions) and the decisions it needs.
 
 ### Pages
@@ -75,7 +102,7 @@ The prompts and page types still describe a theme we did not get; see `THEME_MIS
 - [ ] 3+ more page types look right (see the rehearsal list). **First 5 tried 2026-12-15** (memory care, FAQ, management team, downsize quiz, Proctor District): all rewrote, uploaded as drafts (IDs 32 to 36), no lint errors, no H1; 4 viewed in the browser. Open items from that run are the next five lines
 - [ ] **Retired facts rule (new).** The Memory Care $5,000 community fee has been dropped, so every mention must go, not just be reworded. 25 extracted pages mention "community fee"; the 4 about memory care are `/living-options/memory-care`, `/living-options/memory-care/ftj-care-center`, the blog post comparing assisted living, memory care and skilled nursing, and `/an-extraordinary-14000-savings-opportunity-for-memory-care` (a promotion, probably outdated as a whole). Assisted-living and independent-living fees are not dropped; those go through the pricing-button process. Idea for the rule: a list in `config.py` of retired facts (what to match, which service line it applies to, what to do: remove the sentence or the page) that is (a) told to the rewrite, (b) checked by `theme_lint.py`, and (c) used to flag the pages to review. Needs a decision on how to find other facts that are no longer true
 - [ ] **Price safety net.** With no money-plan entry for a page, a price survives the rewrite (Memory Care kept "$5,000"). The prompt's "do not write prices" is not enough on its own. Decide: make the lint's dollar-amount warning an error that holds the page back from upload, and/or refuse to rewrite a page with `$` that has no plan. (The lint also cannot tell a historical amount, like "$2.65 in his pocket" on the Proctor District page, from a price)
-- [ ] **Upload does not create missing parent pages.** `upload_pages.py` finds parents that exist but does not create them, so the FAQ, Management and Proctor District drafts landed at the top level (`/faq/`, not `/living-options/pricing-resources/faq/`). Either create stub parents from `target_path` (the rewrite's `--post` path already does) or require the page-needed rows to exist first
+- [x] Missing parent pages: created as STUBs at the planned addresses (`7e_stubs.py`, `wp_paths.py`, 2026-12-23)
 - [ ] **Team page starts at an H3** (a short intro, then the names). Add an H2 (for example "Our leadership team") or build the bio-card pattern
 - [ ] **Images on these pages** still point at `alpha.local`; they wait for the media step
 - [ ] `enhance` (`ai_enhance_pages.py`): it adds an H1 question and summary. The theme already prints the title as the H1, so check it against the double-H1 gate before it is used. (The test page was uploaded straight from `data/06_pages`, skipping `enhance` and `schema`.)
@@ -111,12 +138,12 @@ The rewrite skips the homepage (`skip-homepage`) because we expected the agency 
 Run steps: `schema-dry` `schema` `upload-dry` `upload` `redirects` `audit` `fallback` `redirection` `sitemaps` `meta-extract` `meta-prep` `meta-dry` `meta`.
 **Status: not run.**
 - [ ] Schema JSON-LD injected and valid on the sample pages
-- [ ] `upload` posts the schema-stamped pages (drafts); parents before children; no duplicates on re-run (a re-run with `--force` of the rewrite currently makes a duplicate draft)
+- [ ] `upload` posts the schema-stamped pages (drafts); parents before children; no duplicates on re-run (the rewrite stages now fill or update in place, 2026-12-23; `upload_pages.py` not re-checked)
 - [ ] Redirect map covers every old URL; `audit` shows no unexplained 404s; `redirection` CSV imports cleanly
 - [ ] Yoast metadata extracted from a WXR export and previewed (`meta-dry`)
 
 ## Phase 4: Menus and site chrome (new; not in `run.py` yet)
-**Status: not started. Beta has no menus and no logo.** Needs the final keeper and redirect lists (Gate 1).
+**Status: not started. Beta has no menus and no logo.** (Navigation map export exists.) Needs the final keeper and redirect lists (Gate 1).
 Plan: build the four theme menus (Primary, Utility, Legal, Services) by script through the REST API from the final remap, so items point to the new paths; assign them to the theme's locations; set the logo in Customizer; configure Max Mega Menu for Primary.
 - [ ] Menu structure taken from the old site's navigation and staging's labels (Primary: Home, About Us, Join Our Team, Living Options, Lifestyle, Community, Give/Volunteer, Senior Center, Contact)
 - [ ] Utility menu holds the Availability and Schedule a Tour header buttons (to confirm how the theme styles them)
