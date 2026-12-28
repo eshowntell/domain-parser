@@ -32,7 +32,7 @@ Status below is my reading of the files in `data/` and `output/` and of what we 
 | Merges (`combine`) | not run; no two kept posts share a cluster | |
 | PDF pages | sampled: 6 drafts; 10 download-only files in the library | 22 still to run; read each once |
 | Media | site media uploaded; re-runs do not duplicate | alt text on newer uploads is a placeholder |
-| Embedded videos (pages) | built (`videos.py`), tested on Virtual Tours; 22 kept pages have 132 videos | earlier drafts with videos still lack them; blog posts not checked |
+| Embedded videos (pages) | built (`videos.py`), tested on Virtual Tours; 22 kept pages have 132 videos | blog posts not checked |
 | Embeds (Roobrik) | one page | check the other survey pages |
 | Retired facts, leftover prices | not built | a rule, and a hold for a leftover dollar amount |
 | Internal links | link check per page only | rewrite to planned paths, then walk every link |
@@ -40,7 +40,8 @@ Status below is my reading of the files in `data/` and `output/` and of what we 
 | Yoast carry-over | not built | see the roadmap |
 | Enhance | on hold until blogs are happy | compare live, converted and enhanced |
 | Schema | not run on the new theme | |
-| Menus, footer, homepage | not built | footer by hand |
+| Footer | built by hand (2026-12-28) | |
+| Menus, homepage | not built | |
 
 ## Phase 0: Setup
 `config.py`, `.env` (sites, credentials, LLM provider). **Status: done, re-checked 2026-12-15.**
