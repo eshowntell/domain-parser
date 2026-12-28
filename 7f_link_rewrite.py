@@ -5,7 +5,8 @@
     python 7f_link_rewrite.py --apply --id 1128     # patch one page or post
     python 7f_link_rewrite.py --apply               # patch everything built
 
-Only addresses change (href values, and the same value in a block's "url" attribute); no words, no rebuild, no AI.
+Only addresses change (href values, the same value in a block's "url" attribute, and image sources); no words, no
+rebuild, no AI. Images and linked PDFs the media library lacks are copied over first.
 STUB pages are left alone. Links are written site-relative ("/contact/request-info/") so they survive the domain swap.
 
 The mappings are still changing, so every run reads the current exports, and data/07_link_ledger.json remembers the
@@ -23,6 +24,8 @@ import importlib
 import json
 import os
 import re
+import subprocess
+import sys
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -30,6 +33,7 @@ import requests
 import config
 import link_tools
 import wp_paths
+from rewrite_utils import swap_alpha_images
 
 WP = config.NEW_SITE_URL.rstrip("/") + "/wp-json/wp/v2"
 AUTH = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
@@ -148,6 +152,21 @@ def is_document(href):
             and not link_tools.is_dropped_pdf(u.geturl()))
 
 
+def carry_images(contents):
+    """Images that built content still loads from the old site and the media library does not have: fetch and upload
+    them with 6b_media_topup.py, which records them in the media map and never uploads the same file twice."""
+    have = load_json(config.MEDIA_MAP_FILE, {})
+    missing = sorted({u for c in contents for u in swap_alpha_images(c, have)[2]})
+    if not missing:
+        return
+    listing = os.path.join(config.DATA_DIR, "07_alpha_images.txt")
+    with open(listing, "w", encoding="utf-8") as f:
+        f.write("\n".join(missing) + "\n")
+    print(f"  {len(missing)} image(s) to bring into the media library")
+    subprocess.run([sys.executable, os.path.join(config.BASE_DIR, "6b_media_topup.py"),
+                    "--post", "--alpha-urls", listing], check=True)
+
+
 def resolve(href, pages, files, planned):
     """(new href or None, status). status: page | file | ok (already right) | unresolved | skip (not an old-site link)."""
     h = href.strip()
@@ -194,7 +213,14 @@ def main():
     ledger = load_json(LEDGER, {})
     items = [("pages", p) for p in wp_paths.index().values()] + [("posts", p) for p in posts]
 
-    rows, changed, links_changed = [], 0, 0
+    if a.apply:
+        carry_images([p["content"]["raw"] for _, p in items
+                      if not wp_paths.is_stub(p) and (not a.id or p["id"] in a.id)])
+        pages, files = load_maps()                  # the new uploads count for links to images too
+        drop_dismissed_posts(pages)
+    media = load_json(config.MEDIA_MAP_FILE, {})
+
+    rows, changed, links_changed, images_changed, images_left = [], 0, 0, 0, set()
     for kind, item in sorted(items, key=lambda x: x[1]["id"]):
         pid = item["id"]
         if (a.id and pid not in a.id) or wp_paths.is_stub(item):
@@ -222,15 +248,18 @@ def main():
                            "missing" if path not in on_site else "stub" if on_site[path] else "built")
                 status = "change" if new != href else "ok"
             rows.append([kind[:-1], pid, item["title"]["raw"], source, new or "", status, arrives])
-        if not swaps:
-            continue
-        changed += 1
-        links_changed += len(swaps)
-        if not a.apply:
-            continue
         out = content
         for old, (new, _) in swaps.items():
             out = swap(out, old, new)
+        out, pictures, unresolved = swap_alpha_images(out, media)
+        images_left.update(unresolved)
+        if not swaps and not pictures:
+            continue
+        changed += 1
+        links_changed += len(swaps)
+        images_changed += len(pictures)
+        if not a.apply:
+            continue
         os.makedirs(BACKUP, exist_ok=True)
         backup = os.path.join(BACKUP, f"{pid}.html")
         if not os.path.exists(backup):
@@ -244,7 +273,7 @@ def main():
             entry[new] = source
         with open(LEDGER, "w", encoding="utf-8") as f:          # saved per item, so a stopped run loses nothing
             json.dump(ledger, f, indent=1)
-        print(f"  {kind[:-1]} {pid}: {len(swaps)} link(s) rewritten")
+        print(f"  {kind[:-1]} {pid}: {len(swaps)} link(s), {len(pictures)} image(s) repointed")
 
     os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     with open(REPORT, "w", encoding="utf-8-sig", newline="") as f:
@@ -252,7 +281,11 @@ def main():
         w.writerow(["type", "id", "title", "old_link", "new_link", "status", "arrives_at"])
         w.writerows(rows)
     verb = "rewritten" if a.apply else "would change (dry run)"
-    print(f"{links_changed} link(s) on {changed} item(s) {verb}; {len(rows)} internal links seen -> {REPORT}")
+    print(f"{links_changed} link(s) and {images_changed} image(s) on {changed} item(s) {verb}; "
+          f"{len(rows)} internal links seen -> {REPORT}")
+    if images_left:
+        print(f"  {len(images_left)} image(s) still on the old site" + ("" if a.apply else " (--apply would copy them)")
+              + ": " + ", ".join(sorted(u.rsplit("/", 1)[-1] for u in images_left)[:8]))
     print("  where they arrive:", dict(collections.Counter(r[6] for r in rows if r[6])))
     bad = collections.Counter(r[3] for r in rows if r[5] == "unresolved")
     copy = sorted({r[3] for r in rows if r[5] == "to copy"})

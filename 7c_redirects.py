@@ -138,6 +138,14 @@ def main():
                     out.append((old_url, src, media, "download PDF -> media library"))
                     known_new.add(media)
 
+    # timeline entries: their stories are now on the timeline page (7g_timeline.py)
+    timeline_f = os.path.join(config.DATA_DIR, "07g_timeline.json")
+    if os.path.exists(timeline_f):
+        with open(timeline_f, encoding="utf-8") as f:
+            for old_url, target in json.load(f).items():
+                out.append((old_url, path_of(old_url), target, "timeline entry -> timeline page"))
+                known_new.add(target)
+
     out = [o for o in out if o[1].lower() != o[2].lower()]
     final = {o[1].lower(): o[2] for o in out}       # flatten chains: old -> A -> B becomes old -> B
     flat = []

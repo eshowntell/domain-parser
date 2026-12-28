@@ -16,7 +16,7 @@ Alt text: the live site's alt when it is a real phrase, otherwise "<page title> 
     python 6b_media_topup.py            # dry run: list what would be fetched
     python 6b_media_topup.py --post     # download + upload
 """
-import argparse, csv, importlib, json, mimetypes, os, re, sys, time
+import argparse, csv, hashlib, importlib, json, mimetypes, os, re, sys, time
 from pathlib import Path
 from urllib.parse import urlsplit, urlparse
 
@@ -141,7 +141,13 @@ def main():
     auth = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
     endpoint = f"{config.NEW_SITE_URL.rstrip('/')}/wp-json/wp/v2/media"
     min_px = getattr(config, "MEDIA_MIN_PX", 0)
-    got = small = failed = 0
+    digest = lambda p: hashlib.sha1(Path(p).read_bytes()).hexdigest()
+    same = {}                                                     # file content -> the upload that already has it
+    for r in rename:
+        local = os.path.expanduser(r.get("final_local_path") or "")
+        if r.get("wp_url") and os.path.isfile(local):
+            same[digest(local)] = {"url": r["wp_url"], "id": r.get("wp_id")}
+    got = small = failed = reused = 0
     for it in items:
         try:
             try:
@@ -155,6 +161,10 @@ def main():
         except Exception as e:
             log.warning(f"  download failed {it['path']}: {e}")
             failed += 1
+            continue
+        if digest(path) in same:
+            mmap[it["og"]] = same[digest(path)]
+            reused += 1
             continue
         try:
             from PIL import Image
@@ -188,6 +198,7 @@ def main():
             failed += 1
             continue
         mmap[it["og"]] = {"url": new_url, "id": new_id}
+        same[digest(path)] = mmap[it["og"]]
         rename.append({"final_local_path": pb._portable(path), "final_category": "", "caption": "", "caption_source": "none", "ocr": "",
                        "new_name": name, "alt_text": alt, "alt_source": "pending", "alt_flag": "topup", "name_fixes": [],
                        "description": "", "phash": "", "og_url": it["og"], "og_name": path.name, "og_library_path": "",
@@ -199,7 +210,7 @@ def main():
             json.dump(rename, open(config.MEDIA_RENAME_MAP, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
     json.dump(mmap, open(config.MEDIA_MAP_FILE, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
     json.dump(rename, open(config.MEDIA_RENAME_MAP, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
-    log.info(f"Done: {got} uploaded, {small} too small, {failed} failed. media map now {len(mmap)} entries.")
+    log.info(f"Done: {got} uploaded, {reused} already in the library, {small} too small, {failed} failed. media map now {len(mmap)} entries.")
 
 
 if __name__ == "__main__":
