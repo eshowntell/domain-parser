@@ -21,6 +21,7 @@ import csv, json, os, re
 from urllib.parse import urlsplit
 
 import config
+import wp_paths
 
 
 def norm(u):
@@ -81,6 +82,8 @@ def main():
                 blog_index = new_of.get(path_of(p["url"]).lower(), "")
     blog_index = blog_index or "/blog"
 
+    review = wp_paths.review_targets()             # your choices for the dismissed blog posts win
+    known_new |= set(review.values())
     out, skipped = [], []
     for p in pages:
         url = p["url"]
@@ -96,8 +99,13 @@ def main():
             if new.lower() != old.lower():
                 out.append((url, old, new, "kept page moved"))
             continue
+        if wp_paths.clean(old) in review:
+            out.append((url, old, review[wp_paths.clean(old)], "dismissed blog post, your review list"))
+            continue
         r = remap.get(n)
-        if r and r["new_path"].strip():
+        # a dismissed post's "new path" under its own name is the export filling the column, not a chosen target
+        own = r and old.lower().startswith("/blog/") and clean_new(r["new_path"]).lower() == "/community" + old.lower()
+        if r and r["new_path"].strip() and not own:
             out.append((url, old, clean_new(r["new_path"]), "dismissed, chosen target"))
             continue
         if p.get("type") == "post" or old.lower().startswith("/blog/"):
@@ -126,7 +134,7 @@ def main():
         with open(files_f, encoding="utf-8") as f:
             for old_url, rec in json.load(f).items():
                 media = path_of(rec["media_url"])
-                for src in (path_of(old_url), rec["target_path"]):
+                for src in dict.fromkeys((path_of(old_url), rec["target_path"])):
                     out.append((old_url, src, media, "download PDF -> media library"))
                     known_new.add(media)
 

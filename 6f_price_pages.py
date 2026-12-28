@@ -196,23 +196,26 @@ def fetch_media(mid):
         return None
 
 
-def post_page(spec, content):
+def post_page(spec, content, overwrite=False):
     rw = importlib.import_module("6_rewrite_pages")
     parent = rw.ensure_parent_chain("", False, spec["path"])
     q = requests.get(f"{WP}/pages", auth=AUTH, params={"slug": spec["slug"], "parent": parent, "status": "any",
-                                                        "_fields": "id"}, timeout=30).json()
+                                                        "context": "edit", "_fields": "id,title"}, timeout=30).json()
     existing = q[0]["id"] if isinstance(q, list) and q else 0
+    if existing and not overwrite and not q[0]["title"]["raw"].startswith("STUB"):
+        return existing, "kept"                     # a built draft may be hand-edited
     payload = {"title": spec["title"], "content": content, "status": config.PHASE2_POST_STATUS, "slug": spec["slug"]}
     if parent:
         payload["parent"] = parent
     r = requests.post(f"{WP}/pages" + (f"/{existing}" if existing else ""), json=payload, auth=AUTH, timeout=60)
     r.raise_for_status()
-    return r.json().get("id"), bool(existing)
+    return r.json().get("id"), "updated" if existing else "created"
 
 
 def main():
     ap = argparse.ArgumentParser(description="Price sheets as pages, as they are (no AI)")
     ap.add_argument("--post", action="store_true", help="create/update the draft pages on the new site")
+    ap.add_argument("--overwrite", action="store_true", help="replace a price page that is already built")
     ap.add_argument("--only", default=None, help="one page slug")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--no-check", action="store_true", help="skip the PDF number check")
@@ -249,9 +252,9 @@ def main():
         rec = {"slug": s["slug"], "title": s["title"], "target_path": s["path"], "rewritten_content": content,
                "hero_image_id": s.get("hero_image_id"), "post_id": None}
         if a.post:
-            pid, updated = post_page(s, content)
+            pid, how = post_page(s, content, a.overwrite)
             rec["post_id"] = pid
-            log.info(f"  {'updated' if updated else 'created'} {s['path']}  (ID {pid})  {config.NEW_SITE_URL}/?page_id={pid}")
+            log.info(f"  {how} {s['path']}  (ID {pid})  {config.NEW_SITE_URL}/?page_id={pid}")
         else:
             log.info(f"  built {s['path']}  ({len(content.split())} words){' - no photo' if not s.get('hero_image_id') else ''}")
         if flag:

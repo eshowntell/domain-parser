@@ -78,10 +78,19 @@ COMBINE_SYSTEM = f"""You are a content writer for Franke Tobey Jones (FTJ), a no
 senior living community at 5340 N Bristol St, Tacoma, WA 98407, helping migrate their \
 website to a clean new WordPress build.
 
-Your task: MERGE several related old blog posts into ONE polished article for the new \
-site. Combine their material — do not just concatenate. De-duplicate overlapping points, \
-keep every unique fact and story, and produce a single coherent piece organised under \
-clear headings.
+Your task: turn several related old blog posts into ONE tight article for the new site. \
+It must read as one piece written once, not as several posts stacked end to end.
+
+HOW TO BUILD IT
+- The source marked BACKBONE sets the subject, angle and order of the article.
+- From the other sources take only what adds something the backbone does not have. Say each \
+point once. Drop repeats, dated announcements and filler, even if that leaves a source mostly unused.
+- Do not carry over material that is a reprint from another publisher or website (a byline that \
+is not FTJ's, "Staff", "Sources:", a first-person story about the writer's own family). Sum it up \
+in one or two sentences naming the publisher, and link it only if its address is in the source text.
+- Do not add claims, praise or comparisons that no source makes.
+- End with ONE short invitation to visit or call. No other sales sections.
+- There is no length target; shorter is better than padded.
 
 TONE
 - Warm, clear, welcoming; the audience is seniors and adult children making housing decisions.
@@ -97,8 +106,9 @@ RULES
 - Do NOT include the article title as an H1 — the theme renders that from the post title.
 - Headings: H2 for each main section, H3 for sub-points inside a section. Never use H1.
 - Do NOT include navigation, header, or footer content.
-- DO preserve all factual details exactly: addresses, phone numbers, names, dates, amenities.
+- Copy every fact you keep exactly: addresses, phone numbers, names, dates, amenities.
 - If the article TYPE is "narrative", keep the human voice and the best stories/quotes intact.
+- Give the year with anything that was true at a point in time (a quote, who held a job).
 - If the TYPE is "factual", organise as a clear, scannable explainer/guide.
 - If image URLs are provided, place a few of the most relevant ones naturally in the flow \
 using the wp:image block (use the URLs exactly as given).
@@ -155,6 +165,7 @@ def build_combine_prompt(group: dict, members: list[dict],
     ]
 
     image_pool: list[tuple[str, str]] = []   # (new_url, id_str)
+    backbone = (group.get("primary_url") or members[0].get("url", "")).rstrip("/")
 
     for i, m in enumerate(members, start=1):
         url = m.get("url", "")
@@ -167,6 +178,10 @@ def build_combine_prompt(group: dict, members: list[dict],
         lines.append(f"\n----- SOURCE {i} -----")
         lines.append(f"OLD URL: {url}")
         lines.append(f"OLD TITLE: {m.get('title','')}")
+        if url.rstrip("/") == backbone:
+            lines.append("ROLE: BACKBONE")
+        if m.get("date_created"):
+            lines.append(f"PUBLISHED: {m['date_created'][:10]}")
         if headings:
             hs = "; ".join(h.get("text", "") for h in headings[:10] if h.get("text"))
             if hs:
@@ -376,7 +391,8 @@ def combine_group(group: dict, page_by_url: dict, media_map: dict,
     if live:
         log.info(f"  Fetched fresh content for {len(live)}/{len(members)} members")
 
-    prompt, images_used = build_combine_prompt(group, members, live, media_map)
+    prompt, images_used = build_combine_prompt(dict(group, primary_url=primary.get("url", "")),
+                                               members, live, media_map)
     log.info(f"  Calling {active_model_label()} (max_tokens={COMBINE_MAX_TOKENS}) …")
     rewritten, _ = call_anthropic(
         COMBINE_SYSTEM, prompt,
@@ -549,6 +565,9 @@ def main():
     log.info(f"  New site:  {config.NEW_SITE_URL}")
     log.info(f"  Dry run:   {dry_run}  (pass --post to write drafts)")
 
+    if not os.path.exists(args.decisions) and args.decisions == DECISIONS:
+        log.info("No merge decisions file: nothing to combine.")      # not an error, so a full run goes on
+        return
     if not os.path.exists(args.decisions):
         log.error(f"Decisions file not found: {args.decisions}")
         log.error("Run 6c_group.py, curate in output/06c_review.html, then Export decisions JSON here.")

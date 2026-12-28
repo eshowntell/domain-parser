@@ -35,7 +35,7 @@ Status below is my reading of the files in `data/` and `output/` and of what we 
 | Embedded videos (pages) | built (`videos.py`), tested on Virtual Tours; 22 kept pages have 132 videos | blog posts not checked |
 | Embeds (Roobrik) | one page | check the other survey pages |
 | Retired facts, leftover prices | not built | a rule, and a hold for a leftover dollar amount |
-| Internal links | link check per page only | rewrite to planned paths, then walk every link |
+| Internal links | rewrite built (`7f_link_rewrite.py`, `run.py links-dry` / `links`), tested on 3 drafts | runs in the `content` sequence; not yet seen in a full run; run again after builds or mapping changes; walk every link once keepers and mappings are final |
 | Redirects | list built | never tested on a site |
 | Yoast carry-over | not built | see the roadmap |
 | Enhance | on hold until blogs are happy | compare live, converted and enhanced |

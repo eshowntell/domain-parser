@@ -5,8 +5,8 @@ upload_pages.py  —  Upload AI-enhanced page JSONs to WordPress.
 Reads every JSON from data/06_pages_ai/ (or --src) and POSTs each one to the
 new WordPress site via REST API. No rewriting, no Anthropic calls — pure upload.
 
-Pages already posted (have a post_id) are skipped unless --force is used.
-Parent pages are resolved shallowest-first so children always find their parent.
+Each page goes to its planned address: a STUB is filled, a missing page is created, and a page that is already built
+is KEPT (it may be hand-edited) unless --overwrite is given. Run 7f_link_rewrite.py afterwards.
 
 USAGE
 ─────
@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config
 from utils import setup_logging
 import theme_lint
+import wp_paths
 from rewrite_utils import count_h1
 
 log = setup_logging("upload_pages")
@@ -43,10 +44,6 @@ AUTH     = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
 SRC_DIR  = getattr(config, "PAGES_SCHEMA_DIR",
                    os.path.join(config.DATA_DIR, "06_pages_schema"))
 
-# Slug → WP page ID cache (populated as pages post, so children find parents)
-_slug_cache: dict[str, int] = {}
-
-
 # ══════════════════════════════════════════════════════════════════════════════
 #  PARENT RESOLUTION
 # ══════════════════════════════════════════════════════════════════════════════
@@ -55,107 +52,47 @@ def path_depth(url: str) -> int:
     return len([s for s in urlparse(url).path.split("/") if s])
 
 
-def slug_from_path(url: str) -> str:
-    return urlparse(url).path.rstrip("/").split("/")[-1]
-
-
-def find_parent_id(page: dict, dry_run: bool) -> int | None:
-    """Return WP ID of the parent page, or None for root pages."""
-    parent_id = page.get("parent_id")
-
-    # Already resolved as an int WP ID
-    if isinstance(parent_id, int) and parent_id > 0:
-        return parent_id
-
-    # Already resolved and cached from a previous post this run
-    old_url  = page.get("url", "")
-    # target_path (stamped by 6c_stamp_targets.py) = where the page will live; blank = source URL path
-    url_path = (page.get("target_path") or urlparse(old_url).path).rstrip("/")
-    parent_path = "/".join(url_path.split("/")[:-1])
-    if not parent_path or parent_path == "/":
-        return None
-
-    parent_slug = parent_path.split("/")[-1]
-    if parent_slug in _slug_cache:
-        return _slug_cache[parent_slug]
-
-    # Look up on WP
-    try:
-        resp = requests.get(
-            f"{API}/pages",
-            auth=AUTH,
-            params={"slug": parent_slug, "_fields": "id,slug", "status": "any"},   # parents are drafts until go-live
-            timeout=15,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if data:
-            pid = data[0]["id"]
-            _slug_cache[parent_slug] = pid
-            return pid
-    except Exception as e:
-        log.warning(f"    Parent lookup failed for '{parent_slug}': {e}")
-
-    return None
+def current_page(page: dict) -> tuple:
+    """(planned path, the page on the site this record belongs to or None). The record's own post_id wins."""
+    path = wp_paths.planned_for(page.get("url", ""), page.get("target_path", ""))
+    post_id = page.get("post_id")
+    if post_id:
+        r = requests.get(f"{API}/pages/{post_id}", auth=AUTH, params={"context": "edit"}, timeout=30)
+        if r.ok and r.json().get("status") != "trash":
+            return path, r.json()
+    return path, wp_paths.find(path)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  POST TO WORDPRESS
 # ══════════════════════════════════════════════════════════════════════════════
 
-def post_page(page: dict, parent_id: int | None,
-              status: str, dry_run: bool) -> int | None:
-    title    = page.get("new_title", page.get("new_slug", "Untitled"))
-    content  = page.get("rewritten_content", "")
-    new_slug = page.get("new_slug", "").strip("/")
-    post_id  = page.get("post_id")
+def post_page(page: dict, status: str, dry_run: bool, overwrite: bool) -> tuple:
+    """(post_id, "created" | "filled" | "updated" | "kept"). A built page may be hand-edited: it is only replaced with
+    --overwrite, and then keeps its status and address."""
+    path, there = current_page(page)
+    stub = bool(there) and wp_paths.is_stub(there)
+    how = "created" if not there else "filled" if stub else "updated" if overwrite else "kept"
+    if dry_run or how == "kept":
+        return (there["id"] if there else None), how
 
-    if dry_run:
-        action = f"PATCH ID={post_id}" if post_id else "POST new"
-        log.info(f"    DRY RUN — would {action}: /{new_slug}  parent={parent_id}")
-        return post_id or -1
-
-    payload = {
-        "title":   title,
-        "content": content,
-        "status":  status,
-        "slug":    new_slug,
-    }
-    if parent_id:
-        payload["parent"] = parent_id
+    payload = {"title": page.get("new_title", page.get("new_slug", "Untitled")),
+               "content": page.get("rewritten_content", "")}
+    if how != "updated":
+        payload["status"] = status
     if getattr(config, "PAGE_TEMPLATE", ""):          # e.g. the theme's "Full" template (no sidebar)
         payload["template"] = config.PAGE_TEMPLATE
-
     try:
-        if post_id:
-            # Update existing page
-            resp = requests.post(
-                f"{API}/pages/{post_id}",
-                json=payload,
-                auth=AUTH,
-                timeout=30,
-            )
-        else:
-            # Create new page
-            resp = requests.post(
-                f"{API}/pages",
-                json=payload,
-                auth=AUTH,
-                timeout=30,
-            )
+        if not there:
+            return wp_paths.save_page(path, payload)
+        resp = requests.post(f"{API}/pages/{there['id']}", json=payload, auth=AUTH, timeout=60)
         resp.raise_for_status()
-        data     = resp.json()
-        returned_id = data.get("id")
-        link     = data.get("link", f"/{new_slug}/")
-        _slug_cache[new_slug] = returned_id
-        action = "Updated" if post_id else "Posted"
-        log.info(f"    → {action} {link}  (ID {returned_id})")
-        return returned_id
+        return resp.json()["id"], how
     except requests.exceptions.HTTPError as e:
-        log.error(f"    WP request failed: {e} — {getattr(resp,'text','')[:300]}")
+        log.error(f"    WP request failed: {e} — {e.response.text[:300]}")
     except Exception as e:
         log.error(f"    WP request error: {e}")
-    return None
+    return None, "failed"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -175,6 +112,8 @@ def main():
     ap.add_argument("--status", type=str, default="draft",
                     choices=["draft", "publish"],
                     help="WP post status (default: draft)")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="Replace pages that are already built (their hand edits are lost)")
     args = ap.parse_args()
 
     dry_run = not args.post
@@ -208,22 +147,19 @@ def main():
         page["_filepath"] = filepath
         pages.append(page)
 
-    # With post_id present we PATCH (update) — only skip if --no-update is set
-    # --force has no special meaning here anymore since updates are always safe
-
     # Sort shallowest first so parents post before children
     pages.sort(key=lambda p: path_depth(p.get("target_path") or p.get("url", "")))
 
     if args.limit and args.limit > 0:
         pages = pages[:args.limit]
 
-    log.info(f"  {len(pages)} pages to upload (existing post_ids will be updated)\n")
+    log.info(f"  {len(pages)} pages to upload (built pages are replaced)" if args.overwrite else f"  {len(pages)} pages to check (built pages are kept)\n")
 
     if not pages:
         log.info("  Nothing to upload.")
         sys.exit(0)
 
-    ok = failed = skipped = 0
+    ok = failed = skipped = kept = 0
     h1_multi, h1_theme_double = [], []   # double-H1 gate
     lint_bad = []                         # pages with theme-lint errors (warning only)
 
@@ -254,29 +190,29 @@ def main():
             log.warning(f"    THEME-LINT: {len(errs)} error(s): {'; '.join(errs[:3])}")
             lint_bad.append(slug)
 
-        parent_id = find_parent_id(page, dry_run)
-        post_id   = post_page(page, parent_id, args.status, dry_run)
-
-        if dry_run:
-            ok += 1
+        post_id, how = post_page(page, args.status, dry_run, args.overwrite)
+        log.info(f"    {'would be ' if dry_run else ''}{how}" + (f"  (ID {post_id})" if post_id else ""))
+        if how == "kept":
+            kept += 1
             continue
-
-        if post_id:
-            # Update the JSON with post_id so it won't re-upload next run
-            page["post_id"]   = post_id
-            page["posted_at"] = datetime.utcnow().isoformat() + "Z"
-            filepath = page.pop("_filepath")
-            with open(filepath, "w", encoding="utf-8") as f:
-                json.dump({k: v for k, v in page.items() if not k.startswith("_")},
-                          f, indent=2, ensure_ascii=False)
-            ok += 1
-        else:
+        if how == "failed":
             failed += 1
+            continue
+        ok += 1
+        if dry_run:
+            continue
+        # Record the post_id in the JSON
+        page["post_id"]   = post_id
+        page["posted_at"] = datetime.utcnow().isoformat() + "Z"
+        filepath = page.pop("_filepath")
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump({k: v for k, v in page.items() if not k.startswith("_")},
+                      f, indent=2, ensure_ascii=False)
 
         time.sleep(0.3)
 
     log.info(f"\n{'='*65}")
-    log.info(f"  Uploaded: {ok}  Failed: {failed}  Skipped: {skipped}")
+    log.info(f"  Uploaded: {ok}  Failed: {failed}  Skipped: {skipped}  Kept (built already): {kept}")
     if h1_multi:
         log.warning(f"  ⚠ DOUBLE-H1 GATE: {len(h1_multi)} page(s) have 2+ H1s in their content: {h1_multi[:10]}")
     if lint_bad:

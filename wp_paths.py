@@ -54,6 +54,43 @@ def planned_for(url_or_path: str, target_path: str = "") -> str:
     return old
 
 
+def review_targets() -> dict:
+    """{old path of a dismissed blog post: where it goes}, from your marked-up copy of the review list
+    (output/07_dismissed_blog_review_marked.csv). your_choice wins over suggestion; "target" only counts for
+    "existing". A "combine" post goes to the blog home until its combined article exists."""
+    f = os.path.join(config.OUTPUT_DIR, "07_dismissed_blog_review_marked.csv")
+    if not os.path.exists(f):
+        return {}
+    try:
+        with open(f, encoding="utf-8-sig", newline="") as h:
+            rows = list(csv.DictReader(h))
+    except UnicodeDecodeError:                                   # saved from Excel as plain CSV
+        with open(f, encoding="cp1252", newline="") as h:
+            rows = list(csv.DictReader(h))
+    home = clean(getattr(config, "REDIRECT_BLOG_INDEX", "") or "/community/blog")
+    there = set(plan()) | {home}
+    blog_list = os.path.join(config.OUTPUT_DIR, "07_blog_list.csv")
+    if os.path.exists(blog_list):
+        with open(blog_list, encoding="utf-8-sig", newline="") as h:
+            there |= {clean(r["new_path"]) for r in csv.DictReader(h) if r.get("new_path")}
+    out, bad = {}, {}
+    for r in rows:
+        choice = (r.get("your_choice") or r.get("suggestion") or "").strip().lower()
+        if choice not in ("home", "existing", "combine"):
+            bad.setdefault(f"unknown choice '{choice}'", []).append(r["old_url"])
+        target = home
+        if choice == "existing":
+            wanted = clean(urlsplit((r.get("target") or "").strip()).path)
+            if wanted in there and wanted != "/":
+                target = wanted
+            else:
+                bad.setdefault(f"target '{wanted}' is not on the new site", []).append(r["old_url"])
+        out[clean(urlsplit(r["old_url"]).path)] = target
+    for why, urls in bad.items():
+        print(f"  REVIEW LIST: {why} -> blog home for {len(urls)} post(s), e.g. {urls[0]}")
+    return out
+
+
 def all_items(kind: str = "pages") -> list:
     out, page = [], 1
     while True:

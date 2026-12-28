@@ -117,6 +117,16 @@ STEPS = {
                       desc="AI-rewrite + publish site pages → data/06_pages/*.json"),
     "pdf":       dict(phase="2·content", script="6d_pdf_pages.py", args=["--post"], wp=True,
                       desc="Linked PDFs → searchable WP pages (its images feed the bridge too)"),
+    "stubs":     dict(phase="2·content", script="7e_stubs.py", args=["--apply"], wp=True,
+                      desc="STUB page at every planned address + floor-plan file links (safe to repeat)"),
+    "price-pages": dict(phase="2·content", script="6f_price_pages.py", args=["--post"], wp=True,
+                      desc="Price sheets as pages; built ones are kept unless --overwrite"),
+    "redirect-list": dict(phase="3·golive", script="7c_redirects.py", args=[], wp=False,
+                      desc="Old->new redirect list -> output/07_redirects.csv / .htaccess"),
+    "links-dry": dict(phase="2·content", script="7f_link_rewrite.py", args=[], wp=False,
+                      desc="Dry run: links in built drafts that would move to planned addresses -> output/07_link_rewrite.csv"),
+    "links":     dict(phase="2·content", script="7f_link_rewrite.py", args=["--apply"], wp=True,
+                      desc="Point links in built pages and posts at the planned addresses (addresses only; safe to repeat)"),
     "enhance":   dict(phase="2·content", script="ai_enhance_pages.py", args=[], wp=False,
                       desc="Add AI intro Q&A to pages → data/06_pages_ai/*.json"),
 
@@ -155,8 +165,11 @@ SEQUENCES = {
     "decide": ["group", "review-groups", "prep-blogs", "prep-pages"],
     "media":  ["media-download", "manifest", "run-phoso", "reconcile",
                "reconcile-report", "review-media", "media-upload-dry", "media-upload"],
-    "content":["combine", "rewrite-blogs", "rewrite-pages", "pdf", "enhance"],
-    "phase3": ["schema-dry", "schema", "upload-dry", "upload", "redirects",
+    # stubs runs twice: before the builds (addresses to fill) and after (file links need the PDF step).
+    # links comes after everything that writes content.
+    "content":["stubs", "combine", "rewrite-blogs", "rewrite-pages", "pdf", "price-pages", "stubs",
+               "links", "redirect-list", "enhance"],
+    "phase3": ["schema-dry", "schema", "upload-dry", "upload", "links", "redirects",
                "audit", "fallback", "redirection", "meta-prep", "meta-dry"],
 }
 # Legacy alias

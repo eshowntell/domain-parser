@@ -343,3 +343,45 @@ add_action( 'dynamic_sidebar_before', function ( $index ) {
 	}
 	echo '</div>';
 } );
+
+
+/**
+ * Review aid: on an unpublished page or post, an editor sees every dollar amount big, bold and red. It is done in the
+ * browser, so the saved content is never touched, and visitors and published pages never get it.
+ * Turn off with   add_filter( 'ftj_sidebar_bridge_money_highlight', '__return_false' );
+ */
+add_action( 'wp_footer', function () {
+	if ( ! is_singular() || ! current_user_can( 'edit_pages' ) ) { return; }
+	if ( ! is_preview() && 'publish' === get_post_status() ) { return; }
+	if ( ! apply_filters( 'ftj_sidebar_bridge_money_highlight', true ) ) { return; }
+	?>
+<style>.ftj-money{color:#d00 !important;background:#ffe9e9;font-weight:800 !important;font-size:1.6em;padding:0 .15em}</style>
+<script id="ftj-money-js">
+( function () {
+	var money = /\$\s?\d+(,\d{3})*(\.\d+)?(\s?(million|billion)\b|[kKmM]\b)?/g;
+	function mark() {
+		var walker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT ), found = [], n;
+		while ( ( n = walker.nextNode() ) ) {
+			money.lastIndex = 0;
+			if ( money.test( n.nodeValue ) && ! n.parentNode.closest( 'script,style,textarea,#wpadminbar,.ftj-money' ) ) { found.push( n ); }
+		}
+		found.forEach( function ( node ) {
+			var text = node.nodeValue, parts = document.createDocumentFragment(), at = 0, m;
+			money.lastIndex = 0;
+			while ( ( m = money.exec( text ) ) ) {
+				parts.appendChild( document.createTextNode( text.slice( at, m.index ) ) );
+				var el = document.createElement( 'mark' );
+				el.className = 'ftj-money';
+				el.textContent = m[ 0 ];
+				parts.appendChild( el );
+				at = m.index + m[ 0 ].length;
+			}
+			parts.appendChild( document.createTextNode( text.slice( at ) ) );
+			node.parentNode.replaceChild( parts, node );
+		} );
+	}
+	if ( document.readyState === 'complete' ) { mark(); } else { window.addEventListener( 'load', mark ); }
+} )();
+</script>
+	<?php
+}, 20 );
