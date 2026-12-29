@@ -123,6 +123,8 @@ STEPS = {
                       desc="Price sheets as pages; built ones are kept unless --overwrite"),
     "timeline":  dict(phase="2·content", script="7g_timeline.py", args=["--apply"], wp=True,
                       desc="Full timeline stories on the timeline page, as collapsed Details blocks"),
+    "page-checks": dict(phase="2·content", script="7h_page_checks.py", args=["--apply"], wp=True,
+                      desc="Add missing form placeholders and photos, list every form/map/widget spot"),
     "redirect-list": dict(phase="3·golive", script="7c_redirects.py", args=[], wp=False,
                       desc="Old->new redirect list -> output/07_redirects.csv / .htaccess"),
     "links-dry": dict(phase="2·content", script="7f_link_rewrite.py", args=[], wp=False,
@@ -170,7 +172,7 @@ SEQUENCES = {
     # stubs runs twice: before the builds (addresses to fill) and after (file links need the PDF step).
     # links comes after everything that writes content.
     "content":["stubs", "combine", "rewrite-blogs", "rewrite-pages", "pdf", "price-pages", "stubs",
-               "timeline", "links", "redirect-list", "enhance"],
+               "timeline", "page-checks", "links", "redirect-list", "enhance"],
     "phase3": ["schema-dry", "schema", "upload-dry", "upload", "links", "redirects",
                "audit", "fallback", "redirection", "meta-prep", "meta-dry"],
 }

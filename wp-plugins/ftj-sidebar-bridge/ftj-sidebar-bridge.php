@@ -385,3 +385,28 @@ add_action( 'wp_footer', function () {
 </script>
 	<?php
 }, 20 );
+
+
+/**
+ * Review aid: the old third-party widgets (quizzes, the affordability tool) often draw nothing on a local copy. On an
+ * unpublished page an editor sees a labelled box where each one sits. Browser only; saved content is not touched.
+ */
+add_action( 'wp_footer', function () {
+	if ( ! is_singular() || ! current_user_can( 'edit_pages' ) ) { return; }
+	if ( ! is_preview() && 'publish' === get_post_status() ) { return; }
+	?>
+<style>.ftj-widget-note{border:2px dashed #b4ab7d;border-radius:12px;background:#f9f7ea;color:#6b6340;font-weight:600;text-align:center;padding:1.5em;margin:1.5em 0}</style>
+<script id="ftj-widget-js">
+( function () {
+	document.querySelectorAll( '.ftj-roobrik' ).forEach( function ( box ) {
+		var spot = box.querySelector( '[id^="rb_widget_"]' );
+		var name = spot ? spot.id.replace( /^rb_widget_|_content$/g, '' ).replace( /_/g, ' ' ) : 'unknown';
+		var note = document.createElement( 'div' );
+		note.className = 'ftj-widget-note';
+		note.textContent = 'Roobrik widget goes here: ' + name;
+		box.parentNode.insertBefore( note, box );
+	} );
+}() );
+</script>
+	<?php
+}, 20 );
