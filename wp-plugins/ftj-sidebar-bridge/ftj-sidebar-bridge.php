@@ -119,11 +119,17 @@ add_action( 'wp_footer', function () {
 .ftj-sbs>.ftj-sbs-text{flex:1 1 0;min-width:0}
 .ftj-sbs>figure.wp-block-image{flex:0 0 38%;max-width:38%;margin:0;display:flex;align-items:center;justify-content:center}
 .ftj-sbs>figure.wp-block-image img{display:block;width:auto;max-width:100%;height:auto}
+.ftj-cards-page .ftj-sbs>figure.wp-block-image img{width:100%;max-height:340px;object-fit:cover;object-position:center top}
 .content-info-wrap>.content-info>figure.wp-block-image{display:flex;justify-content:center;margin-left:auto;margin-right:auto}
 .content-info-wrap>.content-info>figure.wp-block-image img{width:auto;max-width:100%;height:auto}
 .content-info-wrap>.content-info>figure.wp-block-image,#ftj-flow-tail>figure.wp-block-image{margin-bottom:1.5em}
 .page .wp-block-columns:has(>.wp-block-column>figure.wp-block-image:first-child)>.wp-block-column>figure.wp-block-image{margin:0 0 .6em;width:auto}   /* cards (staff, people): one picture size */
 .page .wp-block-columns:has(>.wp-block-column>figure.wp-block-image:first-child)>.wp-block-column>figure.wp-block-image img{width:140px !important;height:175px !important;max-width:100%;object-fit:cover;object-position:center top;border-radius:4px}   /* same space under a picture as between paragraphs */
+.ftj-cards{display:grid;grid-template-columns:1fr 1fr;gap:32px 40px;margin:0 0 1.5em;align-items:start}
+.ftj-cards>.ftj-card>:first-child{display:flex;align-items:flex-end;min-height:2.6em;line-height:1.3;margin-top:0}   /* one- and two-line titles: pictures still line up */
+.ftj-card>figure.wp-block-image{margin:0 0 .8em}
+.ftj-card>figure.wp-block-image img{display:block;width:100%;max-width:100%;height:auto;aspect-ratio:3/2;object-fit:cover}
+@media(max-width:700px){.ftj-cards{grid-template-columns:1fr}}
 @media(max-width:900px){.ftj-sbs{display:block}.ftj-sbs>figure.wp-block-image{max-width:100%}}
 /* Page review 2026-12-22: branded section headings (the H1 stays black), even space around a picture that opens the
    page, intro media-text, sidebar related links, and the Gravity Form placeholder */
@@ -148,8 +154,9 @@ add_action( 'wp_footer', function () {
 </style>
 <script>
 ( function () {
+	var CARDS = <?php echo in_array( get_page_uri( get_queried_object_id() ), (array) apply_filters( 'ftj_sidebar_bridge_card_pages', array( 'give-volunteer/ways-to-give' ) ), true ) ? 1 : 0; /* photo cards: only these pages */ ?>;
 	var FLOW = <?php echo (int) $flow; ?>, SBS = <?php echo (int) $sbs; ?>;
-	var moved = [], split = null, widened = null;   // split = { orig, clone }: a list continued full width below the sidebar
+	var moved = [], split = null, widened = null, pairs = 0;   // split = { orig, clone }: a list continued full width below the sidebar
 	function isText( n ) { return /^(P|UL|OL|H[1-6])$/.test( n.tagName ) || n.classList.contains( 'wp-block-buttons' ); }
 	function isHead( n ) { return /^H[1-6]$/.test( n.tagName ); }
 	function isImg( n ) { return n.tagName === 'FIGURE' && n.classList.contains( 'wp-block-image' ) && ! /\balign(left|right)\b/.test( n.className ); }
@@ -165,6 +172,53 @@ add_action( 'wp_footer', function () {
 			} );
 			parent.removeChild( w );
 		} );
+	}
+
+	// Two or more sections in a row that are each a heading, one picture and a little text become a grid of cards
+	function undoCards() {
+		Array.prototype.slice.call( document.querySelectorAll( '.ftj-cards' ) ).forEach( function ( grid ) {
+			Array.prototype.slice.call( grid.children ).forEach( function ( card ) {
+				while ( card.firstChild ) { grid.parentNode.insertBefore( card.firstChild, grid ); }
+			} );
+			grid.parentNode.removeChild( grid );
+		} );
+		Array.prototype.slice.call( document.querySelectorAll( '.ftj-card' ) ).forEach( function ( card ) {   // the lifted one
+			while ( card.firstChild ) { card.parentNode.insertBefore( card.firstChild, card ); }
+			card.parentNode.removeChild( card );
+		} );
+	}
+
+	function liftFirstCard( box, aside ) {   // room beside the sidebar above the grid: the first card goes there, the rest move up
+		var grid = box.querySelector( ':scope > .ftj-cards' ), before = grid && grid.previousElementSibling;
+		if ( ! before || aside.getBoundingClientRect().bottom - before.getBoundingClientRect().bottom < 150 ) { return; }
+		box.insertBefore( grid.firstElementChild, grid );
+	}
+
+	function cardAt( kids, i ) {   // the nodes of one card starting at i, or null
+		if ( ! kids[ i ] || ! isHead( kids[ i ] ) || ! kids[ i + 1 ] || ! isImg( kids[ i + 1 ] ) ) { return null; }
+		var k = i + 2, length = 0;
+		while ( kids[ k ] && kids[ k ].tagName === 'P' ) { length += kids[ k ].textContent.length; k++; }
+		if ( k === i + 2 || length > 350 || ( kids[ k ] && ! isHead( kids[ k ] ) ) ) { return null; }
+		return kids.slice( i, k );
+	}
+
+	function cards( box ) {
+		var kids = Array.prototype.slice.call( box.children ), i = 0;
+		while ( i < kids.length ) {
+			var found = [], at = i, one;
+			while ( ( one = cardAt( kids, at ) ) && one[ 0 ].tagName === kids[ i ].tagName ) { found.push( one ); at += one.length; }
+			if ( found.length < 2 ) { i++; continue; }
+			var grid = document.createElement( 'div' );
+			grid.className = 'ftj-cards';
+			box.insertBefore( grid, found[ 0 ][ 0 ] );
+			found.forEach( function ( nodes ) {
+				var card = document.createElement( 'div' );
+				card.className = 'ftj-card';
+				nodes.forEach( function ( n ) { card.appendChild( n ); } );
+				grid.appendChild( card );
+			} );
+			i = at;
+		}
 	}
 
 	function sideBySide( box ) {
@@ -188,10 +242,9 @@ add_action( 'wp_footer', function () {
 			var wrap = document.createElement( 'div' ), txt = document.createElement( 'div' );
 			wrap.className = 'ftj-sbs'; txt.className = 'ftj-sbs-text';
 			box.insertBefore( wrap, left ? img : run[ 0 ] );
-			if ( left ) { wrap.appendChild( img ); }
+			var right = CARDS ? pairs++ % 2 === 1 : ! left;            // chosen pages alternate left and right
 			run.forEach( function ( n ) { txt.appendChild( n ); used.push( n ); } );
-			wrap.appendChild( txt );
-			if ( ! left ) { wrap.appendChild( img ); }
+			if ( right ) { wrap.appendChild( txt ); wrap.appendChild( img ); } else { wrap.appendChild( img ); wrap.appendChild( txt ); }
 			used.push( img );
 		}
 	}
@@ -222,6 +275,13 @@ add_action( 'wp_footer', function () {
 			if ( tail ) { tail.style.display = 'none'; }
 			wrap.style.paddingBottom = '';
 		}
+		undoCards();
+		var body = info || document.querySelector( '.content-blocks.full > .content' );
+		if ( CARDS ) { document.body.classList.add( 'ftj-cards-page' ); }
+		if ( CARDS && SBS && body ) {
+			cards( body );
+			if ( aside && aside.children.length ) { liftFirstCard( body, aside ); }
+		}                        // before the sidebar split, so a grid stays whole
 		if ( wrap && info ) {
 			desktop = getComputedStyle( wrap ).flexDirection === 'row' && ( ! aside || aside.getBoundingClientRect().left > info.getBoundingClientRect().left );
 			if ( ! aside || ! aside.children.length ) { boxes.push( info ); }                              // page without a sidebar
@@ -233,7 +293,7 @@ add_action( 'wp_footer', function () {
 					if ( kids[ i ].getBoundingClientRect().bottom > limit + 60 ) { cut = i; break; }
 				}
 				if ( cut > 0 && cut < kids.length - 1 && limit - kids[ cut - 1 ].getBoundingClientRect().bottom > 120 &&
-					( kids[ cut ].classList.contains( 'wp-block-columns' ) ||                                   // a row of cards cannot be split: it fills the gap beside the sidebar instead of leaving it empty
+					( kids[ cut ].classList.contains( 'wp-block-columns' ) || kids[ cut ].classList.contains( 'ftj-card' ) ||                                   // a row of cards cannot be split: it fills the gap beside the sidebar instead of leaving it empty
 					( ! isHead( kids[ cut ] ) && kids[ cut ].getBoundingClientRect().bottom <= limit + 160 ) ) ) { cut++; }   // a block that overshoots the sidebar a little is better than a big blank gap
 				var listSplit = null;
 				if ( cut > 0 && /^(UL|OL)$/.test( kids[ cut ].tagName ) ) {                                   // a list that runs past the sidebar: first items stay beside it, the rest continue full width
@@ -282,6 +342,7 @@ add_action( 'wp_footer', function () {
 			var full = document.querySelector( '.content-blocks.full > .content' );                          // the theme's "Full" template: no sidebar
 			if ( full ) { boxes.push( full ); }
 		}
+		pairs = 0;
 		if ( SBS && desktop ) { boxes.forEach( sideBySide ); }
 	}
 	var t;
