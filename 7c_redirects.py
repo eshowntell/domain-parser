@@ -146,6 +146,14 @@ def main():
                 out.append((old_url, path_of(old_url), target, "timeline entry -> timeline page"))
                 known_new.add(target)
 
+    # never redirect an address that a kept page is going to live at: it would hide that page
+    with open(config.prep_file("ftj_navigation_map.csv"), encoding="utf-8-sig", newline="") as f:
+        taken = {(r["new_path"] or r["old_path"]).rstrip("/").lower() for r in csv.DictReader(f) if r.get("kind") == "kept"}
+    hiding = sorted({o[1] for o in out if o[1].lower() in taken and o[1].lower() != o[2].lower()})
+    if hiding:
+        print(f"  {len(hiding)} redirect(s) left out, a kept page lives at that address: {hiding}")
+    out = [o for o in out if o[1].lower() not in taken]
+
     out = [o for o in out if o[1].lower() != o[2].lower()]
     final = {o[1].lower(): o[2] for o in out}       # flatten chains: old -> A -> B becomes old -> B
     flat = []
@@ -156,6 +164,27 @@ def main():
             new = final[new.lower()]
         flat.append((url, old, new, why))
     out = [o for o in flat if o[1].lower() != o[2].lower()]
+
+    # a target with no page or post on the new site was removed: go to the nearest page above it that does exist
+    exists = {p.rstrip("/").lower() for p in wp_paths.index()} | {"/", blog_index.lower()}
+    exists |= {f"{blog_index}/{p['slug']}".lower() for p in wp_paths.all_items("posts")}
+    gone = {}
+
+    def living(target):
+        t = target.rstrip("/").lower() or "/"
+        if t in exists or t.startswith("/wp-content/"):
+            return target
+        up = t.rsplit("/", 1)[0] or "/"
+        while up not in exists and up != "/":
+            up = up.rsplit("/", 1)[0] or "/"
+        gone[target] = up
+        return up
+
+    out = [(u, old, living(new), why) for u, old, new, why in out]
+    out = [o for o in out if o[1].lower() != o[2].lower()]
+    known_new |= set(gone.values())
+    for target, instead in sorted(gone.items()):
+        print(f"  no page at {target} -> sending to {instead}")
     out.sort(key=lambda o: o[1].lower())
     os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     with open(os.path.join(config.OUTPUT_DIR, "07_redirects.csv"), "w", encoding="utf-8-sig", newline="") as f:
