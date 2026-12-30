@@ -37,7 +37,8 @@ Status below is my reading of the files in `data/` and `output/` and of what we 
 | Retired facts, leftover prices | not built | a rule, and a hold for a leftover dollar amount |
 | Internal links | cleared for the pipeline: `7f_link_rewrite.py` applied to all built drafts, runs in the `content` sequence, also copies linked PDFs | walk every link once keepers and mappings are final; 3 old addresses unmapped; not yet seen in a full run |
 | Redirects | tested on ftj2027 with the Redirection plugin (`7i_load_redirects.py`) | 6 targets not built yet; reload after mappings are final |
-| Yoast carry-over | not built | see the roadmap |
+| Yoast carry-over | list, drafts and write step built; three items written | review `output/08_yoast.csv`, then `python run.py yoast-write` |
+| Run prep (reset to STUBs) | written, dry run only | clone first, then `run_prep.py --apply --cloned` |
 | Enhance | on hold until blogs are happy | compare live, converted and enhanced |
 | Schema | not run on the new theme | |
 | Footer | built by hand (2026-12-28) | |

@@ -119,6 +119,8 @@ STEPS = {
                       desc="AI-rewrite + publish site pages → data/06_pages/*.json"),
     "pdf":       dict(phase="2·content", script="6d_pdf_pages.py", args=["--post"], wp=True,
                       desc="Linked PDFs → searchable WP pages (its images feed the bridge too)"),
+    "run-prep":  dict(phase="2·content", script="run_prep.py", args=[], wp=True,
+                      desc="BEFORE the full run: list what would go back to STUB (clone first; see run_prep.py)"),
     "stubs":     dict(phase="2·content", script="7e_stubs.py", args=["--apply"], wp=True,
                       desc="STUB page at every planned address + floor-plan file links (safe to repeat)"),
     "price-pages": dict(phase="2·content", script="6f_price_pages.py", args=["--post"], wp=True,
@@ -134,9 +136,11 @@ STEPS = {
     "links":     dict(phase="2·content", script="7f_link_rewrite.py", args=["--apply"], wp=True,
                       desc="Point links in built pages and posts at the planned addresses (addresses only; safe to repeat)"),
     "yoast-list": dict(phase="2·content", script="8a_yoast_review.py", args=[], wp=True,
-                      desc="List old titles and descriptions for review (read-only)"),
+                      desc="Build the titles and descriptions list to check (output/08_yoast.csv)"),
+    "yoast-write": dict(phase="2·content", script="8c_yoast_write.py", args=["--apply"], wp=True,
+                        desc="AFTER reviewing output/08_yoast.csv: write it into Yoast"),
     "enhance":   dict(phase="2·content", script="8b_enhance_live.py", args=[], wp=True,
-                      desc="Draft missing Yoast descriptions from the current drafts (list for review)"),
+                      desc="Draft missing or long descriptions into the list, then STOP for review"),
 
     # ── Phase 3 — pre-go-live (all target NEW_SITE_URL) ───────────────
     "schema-dry":dict(phase="3·golive", script="inject_schema.py", args=["--dry-run"], wp=False,
