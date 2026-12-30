@@ -384,6 +384,9 @@ INTRO_MEDIA_MAX_WORDS = 80  # a short intro paragraph + one picture are placed s
 INTRO_MEDIA_MIN_WORDS = 20  # a one-line caption or link line next to the opening picture is not an intro paragraph
 
 
+# Meta descriptions longer than this are rewritten by the enhance step (Google cuts them off around here).
+META_DESCRIPTION_MAX = 155
+
 # Pages whose exact wording matters (questions and answers): no AI step may write them. 6i_qa_page.py builds them
 # word for word; the page rewriter and the enhance step leave them alone.   old path -> new path
 NO_AI_PAGES = {

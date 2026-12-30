@@ -1,7 +1,7 @@
 """
 8b_enhance_live.py - enhance what is on the new site NOW (after every build step and hand edit), never an older saved copy.
 
-    python 8b_enhance_live.py                     # draft missing Yoast descriptions -> output/08_yoast_descriptions.csv
+    python 8b_enhance_live.py                     # draft missing or too long Yoast descriptions -> output/08_yoast_descriptions.csv
     python 8b_enhance_live.py --intro             # preview the question heading + answer; nothing written
     python 8b_enhance_live.py --intro --apply     # put them at the top of those pages
     --limit N (default config.PHASE2_LIMIT; 0 = all)
@@ -29,7 +29,7 @@ AUTH = (config.NEW_WP_USERNAME, config.NEW_WP_APP_PASSWORD)
 WP = config.NEW_SITE_URL.rstrip("/") + "/wp-json/wp/v2"
 REVIEW = os.path.join(config.OUTPUT_DIR, "08_yoast_review.csv")
 OUT = os.path.join(config.OUTPUT_DIR, "08_yoast_descriptions.csv")
-MAX_CHARS = 155
+MAX_CHARS = config.META_DESCRIPTION_MAX
 BANNED = re.compile(r"\$\s?\d|\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b|community fee", re.I)
 
 
@@ -52,19 +52,29 @@ def first_words(content):
     return text if len(text) <= MAX_CHARS else text[:MAX_CHARS].rsplit(" ", 1)[0].rstrip(",;:")
 
 
-def describe(title, content):
+def describe(title, content, old=""):
+    """A description within the limit; with old, a shorter version of that one."""
     prompt = (f"Write the meta description for this web page.\n\nTITLE: {title}\n\nPAGE TEXT:\n{plain(content)}\n\n"
               f"One or two sentences, {MAX_CHARS} characters at most. Use only facts in the page text. No prices, dollar "
               "amounts or phone numbers. No quotation marks. Reply with the description only.")
-    text, _ = llm_complete("", prompt, task="enhance", max_tokens=300, extract_slug=False)
-    return " ".join((text or "").split()).strip('"')
+    if old:
+        prompt += f"\n\nThe current description is too long. Shorten it and keep its meaning:\n{old}"
+    for _ in range(3):
+        text, _info = llm_complete("", prompt, task="enhance", max_tokens=300, extract_slug=False)
+        text = " ".join((text or "").split()).strip('"')
+        if len(text) <= MAX_CHARS:
+            break
+        prompt += f"\n\nThat was {len(text)} characters. Make it shorter than {MAX_CHARS}."
+    return text
 
 
 def descriptions(items, limit):
     if not os.path.exists(REVIEW):
         raise SystemExit("run 8a_yoast_review.py first")
     with open(REVIEW, encoding="utf-8-sig", newline="") as f:
-        wanted = [r["new_path"] for r in csv.DictReader(f) if not r["carry_description"]]
+        rows = list(csv.DictReader(f))
+    long_ones = {r["new_path"]: r["carry_description"] for r in rows if len(r["carry_description"]) > MAX_CHARS}
+    wanted = list(long_ones) + [r["new_path"] for r in rows if not r["carry_description"]]     # long ones first
     done = []
     if os.path.exists(OUT):
         with open(OUT, encoding="utf-8-sig", newline="") as f:
@@ -75,10 +85,12 @@ def descriptions(items, limit):
         item = items[path.rstrip("/").lower()]
         content = item["content"]["raw"]
         exact = any(path == new for new in config.NO_AI_PAGES.values())
-        text = first_words(content) if exact else describe(item["title"]["raw"], content)
+        old = long_ones.get(path, "")
+        text = first_words(content) if exact else describe(item["title"]["raw"], content, old)
         check = ("; ".join(n for n, bad in (("empty", not text), ("too long", len(text) > MAX_CHARS),
                                             ("price, phone or fee", bool(BANNED.search(text)))) if bad))
-        done.append({"address": path, "description": text, "source": "page's own words" if exact else "AI", "check": check})
+        done.append({"address": path, "description": text, "source": "page's own words" if exact else "AI, shortened" if old else "AI",
+                     "check": check})
         print(f"  {path}\n      {text}" + (f"   <-- {check}" if check else ""))
     with open(OUT, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, ["address", "description", "source", "check"])
