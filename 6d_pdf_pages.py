@@ -58,6 +58,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(__file__))
 import config
+import wp_paths
 from utils import setup_logging, scrape_get
 from rewrite_utils import (
     active_llm, active_model_label,
@@ -838,7 +839,7 @@ def main():
     ap = argparse.ArgumentParser(description="Phase 2: Convert PDFs to searchable WP pages")
     ap.add_argument("--post",          action="store_true",
                      help="Upload media + POST pages to WP (default: dry-run)")
-    ap.add_argument("--limit",         type=int, default=0,
+    ap.add_argument("--limit",         type=int, default=config.PHASE2_LIMIT,
                      help="Max PDFs to process this run (0 = no limit)")
     ap.add_argument("--force",         action="store_true",
                      help="Reprocess PDFs that already have a result JSON")
@@ -927,14 +928,22 @@ def main():
     os.makedirs(PAGES_DIR, exist_ok=True)
     if not args.force:
         before = len(todo)
-        todo = [e for e in todo
-                if not os.path.exists(result_path(done_key(e)))]
+        def done(e):
+            # when posting, "done" means the page is built on the site; a saved result that was never posted is not
+            path = wp_paths.planned_for(e.get("url", ""), e.get("target_path", "")) if args.post else ""
+            if path and not e.get("move_only"):
+                hit = wp_paths.find(path)
+                return bool(hit) and not wp_paths.is_stub(hit)
+            return os.path.exists(result_path(done_key(e)))
+
+        todo = [e for e in todo if not done(e)]
         skipped = before - len(todo)
         if skipped:
             log.info(f"  Skipping {skipped} already-processed PDFs (--force to redo)")
 
     if args.limit and args.limit > 0:
-        todo = todo[:args.limit]
+        # upload-only files make no page and leave no record, so they are repeated every run: not counted in the limit
+        todo = [e for e in todo if e.get("move_only")] + [e for e in todo if not e.get("move_only")][:args.limit]
 
     if not todo:
         log.info("Nothing to process.")
@@ -1161,7 +1170,6 @@ def main():
                     log.warning(f"    Could not build the parent pages for {target_path}: {e}")
             there = None
             if target_path and not prev_id:                  # fill the STUB at the planned address
-                import wp_paths
                 there = wp_paths.find(target_path)
                 if there and (wp_paths.is_stub(there) or args.force):
                     prev_id, there = there["id"], None

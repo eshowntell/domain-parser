@@ -23,6 +23,8 @@ EXAMPLES
 
 import os
 import subprocess
+
+import run_log
 import sys
 
 try:                       # so box-drawing / arrows / emoji don't crash a cp1252 console
@@ -199,7 +201,7 @@ def site_url() -> str:
         return "?"
 
 
-def run_step(name: str, extra: list, force_yes: bool = False) -> int:
+def run_step(name: str, extra: list, force_yes: bool = False, log=None) -> int:
     step = STEPS[name]
 
     # ── Manual checkpoint ─────────────────────────────────────────────
@@ -224,7 +226,7 @@ def run_step(name: str, extra: list, force_yes: bool = False) -> int:
                 print("  Skipped.")
                 return 0
     print("=" * 68)
-    return subprocess.run(cmd, cwd=HERE).returncode
+    return (log or run_log.Run()).step(name, cmd, HERE, interactive=not force_yes)
 
 
 def list_steps():
@@ -243,13 +245,15 @@ def list_steps():
     print("\n  Extra args pass through, e.g.:  python run.py upload --limit 3\n")
 
 
-def run_sequence(seq_name: str):
+def run_sequence(seq_name: str, force_yes: bool = False):
+    log = run_log.Run()                          # one folder for the whole sequence
+    print(f"  log: {log.folder}")
     for step in SEQUENCES[seq_name]:
-        rc = run_step(step, [])
+        rc = run_step(step, [], force_yes, log)
         if rc != 0:
             print(f"\n  ✗ '{step}' exited with code {rc} — stopping.")
             sys.exit(rc)
-        if input(f"\n  '{step}' done. Continue to next step? [Y/n] ").strip().lower() == "n":
+        if not force_yes and input(f"\n  '{step}' done. Continue to next step? [Y/n] ").strip().lower() == "n":
             print("  Stopped by user.")
             return
     print(f"\n  ✓ '{seq_name}' sequence complete.")
@@ -264,7 +268,7 @@ def main():
     name, extra = args[0], args[1:]
 
     if name in SEQUENCES:
-        run_sequence(name)
+        run_sequence(name, "--yes" in extra)        # --yes: no prompts between steps
         return
 
     if name not in STEPS:

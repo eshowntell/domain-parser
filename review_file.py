@@ -78,7 +78,9 @@ def save(name, rows, key, editable):
             w.writeheader()
             w.writerows(rows)
     except PermissionError:
-        raise SystemExit(f"close {path} (open in Excel?) and run again")
+        # leave "written" as it was: the file on disk is still the old one, so nothing in it counts as a new edit
+        print(f"WARNING: {path} is open elsewhere and was not updated; close it and run this step again")
+        return rows
     store["written"] = {r[key]: {c: r[c] for c in editable} for r in rows}
     _keep(name, store)
     return rows
