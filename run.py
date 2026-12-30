@@ -133,8 +133,10 @@ STEPS = {
                       desc="Dry run: links in built drafts that would move to planned addresses -> output/07_link_rewrite.csv"),
     "links":     dict(phase="2·content", script="7f_link_rewrite.py", args=["--apply"], wp=True,
                       desc="Point links in built pages and posts at the planned addresses (addresses only; safe to repeat)"),
-    "enhance":   dict(phase="2·content", script="ai_enhance_pages.py", args=[], wp=False,
-                      desc="Add AI intro Q&A to pages → data/06_pages_ai/*.json"),
+    "yoast-list": dict(phase="2·content", script="8a_yoast_review.py", args=[], wp=True,
+                      desc="List old titles and descriptions for review (read-only)"),
+    "enhance":   dict(phase="2·content", script="8b_enhance_live.py", args=[], wp=True,
+                      desc="Draft missing Yoast descriptions from the current drafts (list for review)"),
 
     # ── Phase 3 — pre-go-live (all target NEW_SITE_URL) ───────────────
     "schema-dry":dict(phase="3·golive", script="inject_schema.py", args=["--dry-run"], wp=False,
@@ -174,7 +176,7 @@ SEQUENCES = {
     # stubs runs twice: before the builds (addresses to fill) and after (file links need the PDF step).
     # links comes after everything that writes content.
     "content":["stubs", "combine", "rewrite-blogs", "qa-page", "rewrite-pages", "pdf", "price-pages", "stubs",
-               "timeline", "page-checks", "links", "redirect-list", "enhance"],
+               "timeline", "page-checks", "links", "redirect-list", "yoast-list", "enhance"],
     "phase3": ["schema-dry", "schema", "upload-dry", "upload", "links", "redirects",
                "audit", "fallback", "redirection", "meta-prep", "meta-dry"],
 }
