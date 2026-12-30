@@ -146,15 +146,17 @@ STEPS = {
 
     # ── Phase 3 — pre-go-live (all target NEW_SITE_URL) ───────────────
     "schema-dry":dict(phase="3·golive", script="inject_schema.py", args=["--dry-run"], wp=False,
-                      desc="Preview schema type assignment per page"),
+                      desc="OLD (replaced by schema-carry): preview schema types"),
+    "schema-carry": dict(phase="2·content", script="8d_schema_carry.py", args=["--apply"], wp=True,
+                         desc="Copy the old pages' hand-written schema onto built drafts"),
     "schema":    dict(phase="3·golive", script="inject_schema.py", args=[], wp=False,
-                      desc="Inject JSON-LD into 06_pages_ai → 06_pages_schema"),
+                      desc="OLD (replaced by schema-carry)"),
     "upload-dry":dict(phase="3·golive", script="upload_pages.py", args=[], wp=False,
                       desc="Preview page upload (dry-run)"),
     "upload":    dict(phase="3·golive", script="upload_pages.py", args=["--post"], wp=True,
-                      desc="Upload/PATCH 06_pages_schema pages to WP"),
+                      desc="OLD: upload saved page files (keeps built pages)"),
     "redirects": dict(phase="3·golive", script="update_slugs.py", args=["--redirects"], wp=False,
-                      desc="Build old→new redirect map (slug_redirects.csv)"),
+                      desc="OLD (replaced by redirect-list)"),
     "audit":     dict(phase="3·golive", script="update_slugs.py", args=["--audit-old-site"], wp=False,
                       desc="Check every old-site URL live vs 404 (run near launch)"),
     "fallback":  dict(phase="3·golive", script="update_slugs.py", args=["--fallback-redirects"], wp=False,
@@ -182,9 +184,9 @@ SEQUENCES = {
     # stubs runs twice: before the builds (addresses to fill) and after (file links need the PDF step).
     # links comes after everything that writes content.
     "content":["stubs", "combine", "rewrite-blogs", "qa-page", "rewrite-pages", "pdf", "price-pages", "stubs",
-               "timeline", "page-checks", "links", "redirect-list", "yoast-list", "enhance"],
-    "phase3": ["schema-dry", "schema", "upload-dry", "upload", "links", "redirects",
-               "audit", "fallback", "redirection", "meta-prep", "meta-dry"],
+               "timeline", "page-checks", "links", "schema-carry", "redirect-list", "yoast-list", "enhance"],
+    "phase3": ["links", "redirect-list", "schema-carry"],
+
 }
 # Legacy alias
 SEQUENCES["pre-golive"] = SEQUENCES["phase3"]

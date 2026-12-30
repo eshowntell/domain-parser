@@ -198,6 +198,23 @@ def swap(content, old, new):
     return content
 
 
+def written_out(content, pages, files, planned):
+    """Old-site addresses shown as words (not links): write the planned address on the live domain instead."""
+    found = []
+
+    def one(m):
+        url = m.group(0).rstrip(".,;:!?)")
+        new, _ = resolve(url, pages, files, planned)
+        if new is None:
+            return m.group(0)
+        found.append(url)
+        return config.SCHEMA_BASE_URL.rstrip("/") + new + m.group(0)[len(url):]
+
+    # not after a quote or "=": those are attribute values, handled as links and images
+    pattern = r"""(?<![="'])""" + re.escape(config.SITE_URL.rstrip("/")) + r"""[^\s<>"'\\]*"""
+    return re.sub(pattern, one, content), len(found)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Point built content at the planned addresses")
     ap.add_argument("--apply", action="store_true", help="write the changes (default: dry run)")
@@ -253,7 +270,10 @@ def main():
             out = swap(out, old, new)
         out, pictures, unresolved = swap_alpha_images(out, media)
         images_left.update(unresolved)
-        if not swaps and not pictures:
+        out, words = written_out(out, pages, files, planned)
+        if words:
+            print(f"  {kind[:-1]} {pid}: {words} written-out address(es)")
+        if not swaps and not pictures and not words:
             continue
         changed += 1
         links_changed += len(swaps)

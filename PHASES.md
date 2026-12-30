@@ -40,7 +40,7 @@ Status below is my reading of the files in `data/` and `output/` and of what we 
 | Yoast carry-over | list, drafts and write step built; three items written | review `output/08_yoast.csv`, then `python run.py yoast-write` |
 | Run prep (reset to STUBs) | written, dry run only | clone first, then `run_prep.py --apply --cloned` |
 | Enhance | on hold until blogs are happy | compare live, converted and enhanced |
-| Schema | not run on the new theme | |
+| Schema | old hand-written blocks carried over (`8d_schema_carry.py`), in the `content` sequence | check `output/08_schema_review.csv`; set Yoast Site representation |
 | Footer | built by hand (2026-12-28) | |
 | Menus, homepage | not built | |
 
