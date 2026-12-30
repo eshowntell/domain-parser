@@ -113,6 +113,8 @@ STEPS = {
                       desc="Merge grouped blogs → new posts (drafts)"),
     "rewrite-blogs": dict(phase="2·content", script="6_rewrite.py", args=["--post"], wp=True,
                       desc="AI-rewrite solo blog posts → new posts"),
+    "qa-page":   dict(phase="2·content", script="6i_qa_page.py", args=["--post"], wp=True,
+                      desc="Question-and-answer pages word for word (no AI)"),
     "rewrite-pages": dict(phase="2·content", script="6_rewrite_pages.py", args=["--post"], wp=True,
                       desc="AI-rewrite + publish site pages → data/06_pages/*.json"),
     "pdf":       dict(phase="2·content", script="6d_pdf_pages.py", args=["--post"], wp=True,
@@ -171,7 +173,7 @@ SEQUENCES = {
                "reconcile-report", "review-media", "media-upload-dry", "media-upload"],
     # stubs runs twice: before the builds (addresses to fill) and after (file links need the PDF step).
     # links comes after everything that writes content.
-    "content":["stubs", "combine", "rewrite-blogs", "rewrite-pages", "pdf", "price-pages", "stubs",
+    "content":["stubs", "combine", "rewrite-blogs", "qa-page", "rewrite-pages", "pdf", "price-pages", "stubs",
                "timeline", "page-checks", "links", "redirect-list", "enhance"],
     "phase3": ["schema-dry", "schema", "upload-dry", "upload", "links", "redirects",
                "audit", "fallback", "redirection", "meta-prep", "meta-dry"],

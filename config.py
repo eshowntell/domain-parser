@@ -382,3 +382,12 @@ BUTTON_GAP_PX = 8
 SIDEBAR_RELATED_HEADINGS = ["related links"]   # heading + its buttons go under "Additional Resources" in the sidebar
 INTRO_MEDIA_MAX_WORDS = 80  # a short intro paragraph + one picture are placed side by side (longer = hero picture first)
 INTRO_MEDIA_MIN_WORDS = 20  # a one-line caption or link line next to the opening picture is not an intro paragraph
+
+
+# Pages whose exact wording matters (questions and answers): no AI step may write them. 6i_qa_page.py builds them
+# word for word; the page rewriter and the enhance step leave them alone.   old path -> new path
+NO_AI_PAGES = {
+    "/living-options-overview/were-expanding/parkside-view-q-a": "/living-options/overview/parkside-view-q-a",
+    "/living-options/pricing-resources/faq": "/pricing/faq",
+    "/living-options/memory-care/memory-care-faq": "/living-options/memory-care/memory-care-faq",
+}

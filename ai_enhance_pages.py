@@ -63,7 +63,12 @@ SKIP_MIN_WORDS = 80
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+from urllib.parse import urlparse
+
+
 def should_skip(page: dict) -> tuple[bool, str]:
+    if urlparse(page.get("url", "")).path.rstrip("/") in config.NO_AI_PAGES:
+        return True, "exact wording required (config.NO_AI_PAGES)"
     hint  = (page.get("layout_hint") or "").lower()
     slug  = (page.get("new_slug") or "").lower()
     words = page.get("word_count_out", 0)

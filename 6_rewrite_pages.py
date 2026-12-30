@@ -506,6 +506,9 @@ def main():
 
     ok = posted = failed = 0
 
+    # exact-wording pages are built by 6i_qa_page.py, never by the model (--url and --force included)
+    todo = [p for p in todo if urlparse(p.get("url", "")).path.rstrip("/") not in config.NO_AI_PAGES]
+
     for page in tqdm(todo, desc="Rewriting", unit="pg"):
         url       = page.get("url", "")
         title     = page.get("new_title") or page.get("title", url)
