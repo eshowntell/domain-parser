@@ -313,7 +313,17 @@ def write_mentions(results, path, traffic=None):
     return n
 
 
+def load_notes():
+    """phone_notes.json: what a person has said about a number, so a re-scan does not lose it."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "phone_notes.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def write_numbers(rows):
+    notes = load_notes()
     with open(OUT_NUMBERS, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["Number", "Known?", "Known As / Campaign", "Forwards To", "Mentions", "Pages",
@@ -322,7 +332,8 @@ def write_numbers(rows):
         for r in rows:
             w.writerow([r["number"], r["status"], r["known_as"], r["forwards_to"], r["mentions"], r["pages"],
                         f"{r['share_of_pages']:.1%}", "YES" if r["sitewide"] else "", ", ".join(r["kinds"]),
-                        r["tel_links"] or "", r["example_url"], r["example_context"], "", ""])
+                        r["tel_links"] or "", r["example_url"], r["example_context"],
+                        notes.get(r["number"], {}).get("new", ""), notes.get(r["number"], {}).get("note", "")])
 
 
 def write_unknown(rows):

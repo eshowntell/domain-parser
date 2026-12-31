@@ -130,6 +130,12 @@ add_action( 'wp_footer', function () {
 .ftj-card>figure.wp-block-image{margin:0 0 .8em}
 .ftj-card>figure.wp-block-image img{display:block;width:100%;max-width:100%;height:auto;aspect-ratio:3/2;object-fit:cover}
 @media(max-width:700px){.ftj-cards{grid-template-columns:1fr}}
+figure.wp-block-image.ftj-img-65 img{max-width:65% !important;height:auto !important}
+/* half size: floated, so the heading and text move up beside it instead of waiting below the sidebar */
+.content-info-wrap>.content-info>figure.wp-block-image.ftj-img-50,#ftj-flow-tail>figure.wp-block-image.ftj-img-50{display:block;float:left;width:240px;max-width:40%;margin:.35em 1.8em 1em 0}
+figure.wp-block-image.ftj-img-50 img{width:100% !important;max-width:100% !important;height:auto !important}
+figure.wp-block-image.ftj-img-full img{width:100% !important;max-width:100% !important;height:auto !important}
+.ftj-sbs>figure.wp-block-image.ftj-img-full{flex-basis:100%;max-width:100%}
 @media(max-width:900px){.ftj-sbs{display:block}.ftj-sbs>figure.wp-block-image{max-width:100%}}
 /* Page review 2026-12-22: branded section headings (the H1 stays black), even space around a picture that opens the
    page, intro media-text, sidebar related links, and the Gravity Form placeholder */
@@ -149,17 +155,20 @@ add_action( 'wp_footer', function () {
 .ftj-sidebar-bridge .ftj-sidebar-links .wp-block-button,.ftj-sidebar-bridge .ftj-sidebar-links .wp-block-button__link{width:100%;text-align:center;box-sizing:border-box}
 .ftj-form-placeholder{display:flex;align-items:center;justify-content:center;min-height:260px;border:2px dashed #b4ab7d;border-radius:12px;background:#f9f7ea;text-align:center;margin:1.5em 0}
 .ftj-form-placeholder p{margin:0;font-weight:600;color:#6b6340}
+#ftj-flow-tail{display:flow-root}   /* a floated map or picture stays inside, never beside the footer */
 .ftj-map-placeholder{float:right;width:40%;min-height:300px;margin:0 0 1em 1.5em;clear:right}
 @media(max-width:900px){.ftj-map-placeholder{float:none;width:auto;margin:1.5em 0}}
 </style>
 <script>
 ( function () {
 	var CARDS = <?php echo in_array( get_page_uri( get_queried_object_id() ), (array) apply_filters( 'ftj_sidebar_bridge_card_pages', array( 'give-volunteer/ways-to-give' ) ), true ) ? 1 : 0; /* photo cards: only these pages */ ?>;
+	var TURNS = <?php echo in_array( get_page_uri( get_queried_object_id() ), array( 'about-us/our-team/board' ), true ) ? 1 : 0; /* text then picture, picture then text */ ?>;
+	var IMG = <?php echo wp_json_encode( ftj_sidebar_bridge_first_image_class() ); ?>;   // size asked for on this page's first picture
 	var FLOW = <?php echo (int) $flow; ?>, SBS = <?php echo (int) $sbs; ?>;
 	var moved = [], split = null, widened = null, pairs = 0;   // split = { orig, clone }: a list continued full width below the sidebar
 	function isText( n ) { return /^(P|UL|OL|H[1-6])$/.test( n.tagName ) || n.classList.contains( 'wp-block-buttons' ); }
 	function isHead( n ) { return /^H[1-6]$/.test( n.tagName ); }
-	function isImg( n ) { return n.tagName === 'FIGURE' && n.classList.contains( 'wp-block-image' ) && ! /\balign(left|right)\b/.test( n.className ); }
+	function isImg( n ) { return n.tagName === 'FIGURE' && n.classList.contains( 'wp-block-image' ) && ! /\b(align(left|right)|ftj-img-50)\b/.test( n.className ); }
 	function hasBody( run ) { return run.some( function ( n ) { return ! isHead( n ); } ); }
 
 	function undoSbs() {
@@ -242,7 +251,7 @@ add_action( 'wp_footer', function () {
 			var wrap = document.createElement( 'div' ), txt = document.createElement( 'div' );
 			wrap.className = 'ftj-sbs'; txt.className = 'ftj-sbs-text';
 			box.insertBefore( wrap, left ? img : run[ 0 ] );
-			var right = CARDS ? pairs++ % 2 === 1 : ! left;            // chosen pages alternate left and right
+			var right = TURNS ? pairs++ % 2 === 0 : CARDS ? pairs++ % 2 === 1 : ! left;   // chosen pages alternate left and right
 			run.forEach( function ( n ) { txt.appendChild( n ); used.push( n ); } );
 			if ( right ) { wrap.appendChild( txt ); wrap.appendChild( img ); } else { wrap.appendChild( img ); wrap.appendChild( txt ); }
 			used.push( img );
@@ -277,6 +286,8 @@ add_action( 'wp_footer', function () {
 		}
 		undoCards();
 		var body = info || document.querySelector( '.content-blocks.full > .content' );
+		var first = IMG && body && body.querySelector( 'figure.wp-block-image' );
+		if ( first && ! document.querySelector( 'figure.' + IMG ) ) { first.classList.add( IMG ); }
 		if ( CARDS ) { document.body.classList.add( 'ftj-cards-page' ); }
 		if ( CARDS && SBS && body ) {
 			cards( body );
@@ -290,6 +301,8 @@ add_action( 'wp_footer', function () {
 				// paragraph fills the gap beside the badge); the first block that ends lower, and all after it, go full width
 				var limit = aside.getBoundingClientRect().bottom, kids = Array.prototype.slice.call( info.children ), cut = -1, i;
 				for ( i = 0; i < kids.length; i++ ) {
+					var pic = info.querySelector( ':scope > figure.ftj-img-50' ), pr = pic && pic.getBoundingClientRect();   // a floated picture and the text beside it stay together
+					if ( pr && pr.top < limit - 120 && kids[ i ].getBoundingClientRect().top < pr.bottom - 40 ) { continue; }
 					if ( kids[ i ].getBoundingClientRect().bottom > limit + 60 ) { cut = i; break; }
 				}
 				if ( cut > 0 && cut < kids.length - 1 && limit - kids[ cut - 1 ].getBoundingClientRect().bottom > 120 &&
@@ -359,6 +372,17 @@ add_action( 'wp_footer', function () {
 	<?php
 } );
 
+/**
+ * Picture sizes asked for in page review, keyed by page address: a class on the page's first picture. Resident pages and
+ * Our Story get a smaller one so the text moves up; Choosing a Community gets a full-width one.
+ */
+function ftj_sidebar_bridge_first_image_class() {
+	if ( ! is_page() ) { return ''; }
+	$uri = get_page_uri( get_queried_object_id() );
+	if ( 0 === strpos( $uri, 'community/residents/meet-resident' ) ) { return 'ftj-img-65'; }
+	$by_page = array( 'about-us/our-story' => 'ftj-img-50', 'living-options/overview/choosing-a-community' => 'ftj-img-full' );
+	return isset( $by_page[ $uri ] ) ? $by_page[ $uri ] : '';
+}
 /* Review-only block (written by the page pipeline): editors see it, visitors never do. */
 add_filter( 'render_block', function ( $content, $block ) {
 	$class = isset( $block['attrs']['className'] ) ? (string) $block['attrs']['className'] : '';
@@ -466,6 +490,9 @@ add_action( 'wp_footer', function () {
 		note.className = 'ftj-widget-note';
 		note.textContent = 'Roobrik widget goes here: ' + name;
 		box.parentNode.insertBefore( note, box );
+		function check() { if ( spot && ( spot.querySelector( 'iframe' ) || spot.offsetHeight > 60 ) ) { note.style.display = 'none'; } }
+		check();
+		[ 1500, 4000, 9000 ].forEach( function ( ms ) { setTimeout( check, ms ); } );
 	} );
 }() );
 </script>
