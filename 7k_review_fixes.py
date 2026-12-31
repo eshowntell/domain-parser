@@ -65,6 +65,23 @@ def fix(content, rule, everywhere):
         if n:
             done.append(f"removed image {name}")
 
+    captions = rule.get("video_captions", {})      # video id -> label shown under that video
+    if captions:
+        def caption(m):
+            video = next((v for v in captions if v in m.group(1)), None)
+            if not video or "<figcaption" in m.group(0):
+                return m.group(0)
+            done.append(f"caption under {video}: {captions[video]}")
+            return m.group(0).replace("</div></figure>",
+                                      f'</div><figcaption class="wp-element-caption">{captions[video]}</figcaption></figure>')
+        content = EMBED.sub(caption, content)
+        if all(label in content for label in captions.values()):   # then drop the labels run together in one line
+            joined = " ".join(captions.values())
+            for block in PARAGRAPH.findall(content):
+                if plain(block) == joined:
+                    content = content.replace(block, "")
+                    done.append("removed the run-together label line")
+
     seen = set()
 
     def once(m):

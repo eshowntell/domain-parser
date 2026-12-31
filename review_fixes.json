@@ -17,7 +17,11 @@
   "/community/blog/2026-alzheimers-dementia-awareness-conference": {
    "replace_paragraphs": [["^Registration is free\\.", "<p>Check back regularly for more informational events.</p>"]]
   },
-  "/pricing/cost-calculator": {
+  "/living-options/independent-living/garden-apts": {"video_captions": {
+      "pyE69ARWx1Q": "Garden Apartments Apt. 201",
+      "PYdzgu4FX60": "Garden Apartments Apt. 204",
+      "ZQNswdhNDJM": "Garden Apartments Apt. 304"}},
+    "/pricing/cost-calculator": {
    "paragraphs_to_button": {
     "match": ["add value to your lifestyle", "current FTJ Brochure and Rates", "^\\*Rates subject to change", "^Downloadable Budget Calculator"],
     "href": "/pricing/",
