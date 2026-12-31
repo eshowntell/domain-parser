@@ -1723,7 +1723,7 @@ a{color:#1155cc;text-decoration:none}a:hover{text-decoration:underline}
     <option value="artifact">Artifacts only</option>
   </select>
   <label style="font-size:11px;white-space:nowrap" title="Combine with any other filter, e.g. Has Price + Kept only">
-    <input type="checkbox" id="kept-only" onchange="filterTable()" /> ⭐ Kept only</label>
+    <input type="checkbox" id="kept-only" onchange="filterTable();if(currentPanel==='phones')renderPhones();if(currentPanel==='aifacts')renderFacts()" /> ⭐ Kept only</label>
   <div class="legend" id="dl">
     <b style="font-size:10px">Modified:</b>
     <span class="leg" style="background:rgba(59,130,246,.5)"></span><span>≤3mo</span>
@@ -3186,6 +3186,14 @@ function renderPrices(){
 function renderPhones(){
   const st=document.getElementById('ph-st').value, q=(document.getElementById('ph-q').value||'').toLowerCase();
   let rows=EXTRA.phones;
+  if(document.getElementById('kept-only').checked){   // kept pages only: the counts and page lists follow
+    const bare=u=>String(u||'').replace(/[/]+$/,'').toLowerCase(), kept=INV.filter(p=>(D[p.url]||{}).kept);
+    rows=rows.map(r=>{ const listed=new Set(r.urls.map(bare));
+      const on=kept.filter(p=>listed.has(bare(p.url))||(p.phone_hits||[]).some(h=>h.n===r.number));
+      return Object.assign({},r,{urls:on.map(p=>p.url),pages:on.length,
+        total_views:on.reduce((t,p)=>t+(p.pageviews||0),0),
+        mentions:on.reduce((t,p)=>t+Math.max(1,(p.phone_hits||[]).filter(h=>h.n===r.number).length),0)}); }).filter(r=>r.pages);
+  }
   if(st==='UNKNOWN') rows=rows.filter(r=>r.status==='UNKNOWN'); else if(st==='known') rows=rows.filter(r=>r.status!=='UNKNOWN');
   if(q) rows=rows.filter(r=>{ const x=X['ph:'+r.number]||{}; return (r.number+' '+(r.known_as||'')+' '+(x.who||'')+' '+r.urls.join(' ')).toLowerCase().indexOf(q)>=0; });
   rows=applySort(rows,'ph'); markSort('ph');
@@ -3204,16 +3212,22 @@ function renderPhones(){
   }).join('');
 }
 function renderFacts(){
-  document.getElementById('af-count').textContent=EXTRA.facts.length+' facts';
   markSort('af');
-  const rows=applySort(EXTRA.facts,'af');
+  let list=EXTRA.facts;
+  if(document.getElementById('kept-only').checked){   // only facts cited on a kept page, showing just those pages
+    const path=u=>String(u||'').replace(/^https?:[/][/][^/]+/i,'').replace(/[?#].*$/,'').replace(/[/]+$/,'').toLowerCase()||'/';
+    const kept=new Set(INV.filter(p=>(D[p.url]||{}).kept).map(p=>path(p.url))), on=a=>a.filter(u=>kept.has(path(u)));
+    list=list.map(f=>Object.assign({},f,{pw:on(f.pw),pr:on(f.pr),anyRight:f.pr.length>0})).filter(f=>f.pw.length||f.pr.length);
+  }
+  document.getElementById('af-count').textContent=list.length+' of '+EXTRA.facts.length+' facts';
+  const rows=applySort(list,'af');
   document.getElementById('af-body').innerHTML=rows.map(f=>{
     const x=X['fact:'+f.fact]||{}, k='fact:'+hx(f.fact);
     return '<tr><td style="font-weight:bold;color:'+(f.imp==='high-stakes'?'#c0392b':'#555')+'">'+hx(f.imp)+'</td>'
       +'<td style="max-width:300px">'+hx(f.fact)+'<div style="color:#888">'+hx(f.models)+'</div></td>'
       +'<td style="text-align:right">'+f.wrong+'</td>'
       +'<td style="max-width:300px">'+(f.pw.length?f.pw.map(u=>'<div>'+anyLink(u)+'</div>').join(''):'<span style="color:#888">none</span>')+'</td>'
-      +'<td style="max-width:300px">'+(f.pr.length?f.pr.map(u=>'<div>'+anyLink(u)+'</div>').join(''):'<b style="color:#c0392b">no cited page shows it</b>')+'</td>'
+      +'<td style="max-width:300px">'+(f.pr.length?f.pr.map(u=>'<div>'+anyLink(u)+'</div>').join(''):(f.anyRight?'<span style="color:#888">only on pages not kept</span>':'<b style="color:#c0392b">no cited page shows it</b>'))+'</td>'
       +'<td style="max-width:260px;font-size:11px">'+hx(f.todo)+'</td>'
       +'<td><textarea data-k="'+k+'" data-f="value" oninput="setX(this)" rows="3" style="width:220px">'+hx(x.value||'')+'</textarea></td></tr>';
   }).join('');

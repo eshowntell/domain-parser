@@ -498,3 +498,39 @@ add_action( 'wp_footer', function () {
 </script>
 	<?php
 }, 20 );
+
+
+/**
+ * Let the pipeline choose a page's hero (the theme's "Hero Option" field) over REST.
+ */
+add_action( 'init', function () {
+	foreach ( array( 'slider_or_featured_image', '_slider_or_featured_image' ) as $key ) {
+		register_post_meta( 'page', $key, array(
+			'type'          => 'string',
+			'single'        => true,
+			'show_in_rest'  => true,
+			'auth_callback' => function () {
+				return current_user_can( 'edit_pages' );
+			},
+		) );
+	}
+} );
+
+
+/**
+ * Video cards: every card the same size, beside the sidebar or below it.
+ */
+add_action( 'wp_head', function () {
+	if ( ! is_singular() || false === strpos( (string) get_post_field( 'post_content', get_queried_object_id() ), 'ftj-video-cards' ) ) {
+		return;
+	}
+	echo '<style>
+.ftj-video-cards iframe{display:block;width:100%!important;height:auto!important;aspect-ratio:16/9}
+.ftj-video-cards figure{margin:0}
+.ftj-video-cards .wp-block-embed__wrapper{position:static;padding:0}
+.ftj-video-cards .wp-block-embed__wrapper::before{display:none!important}
+.ftj-video-cards .wp-block-column>.wp-block-group{height:100%;overflow:hidden}
+.ftj-video-cards p{box-sizing:border-box;min-height:124px;margin:0;line-height:1.5}
+@media(min-width:782px){.ftj-video-cards .wp-block-column{flex:0 0 395px!important;max-width:395px}}
+</style>';
+} );

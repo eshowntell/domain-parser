@@ -5,8 +5,8 @@ From the user's pass through the built drafts. Items 5-16 were applied on 2026-1
 **dashboard** = keeper or mapping change; **pipeline** = build step or plugin; **check** = needs an answer first.
 
 ## Keep, drop and remap (dashboard)
-- [ ] 1. Drop the old FAQ duplicate [34](http://ftj2027.local/?page_id=34&preview=true); keep [1441](http://ftj2027.local/?page_id=1441&preview=true). Confirmed same text. 34 is not in the navigation map.
-- [ ] 2. Management [35](http://ftj2027.local/?page_id=35&preview=true) → About Us [1120](http://ftj2027.local/?page_id=1120&preview=true). Confirmed the old originals match. No built page links to 35 today; redirect and menu need it.
+- [x] 1. (No dashboard change: the old address is the source of /pricing/faq; 34 is a leftover draft.) Drop the old FAQ duplicate [34](http://ftj2027.local/?page_id=34&preview=true); keep [1441](http://ftj2027.local/?page_id=1441&preview=true). Confirmed same text. 34 is not in the navigation map.
+- [x] 2. (Dismissed, target /about-us, 2026-12-31.) Management [35](http://ftj2027.local/?page_id=35&preview=true) → About Us [1120](http://ftj2027.local/?page_id=1120&preview=true). Confirmed the old originals match. No built page links to 35 today; redirect and menu need it.
 - [ ] 3. Request Info [1413](http://ftj2027.local/?page_id=1413&preview=true) → Contact [1373](http://ftj2027.local/?page_id=1373&preview=true). Confirmed the old originals match.
 - [ ] 4. Dining [1431](http://ftj2027.local/?page_id=1431&preview=true) and Lifestyle [1374](http://ftj2027.local/?page_id=1374&preview=true): originals match; keep Dining. **Check:** Dining sits under `/lifestyle/`, so decide Dining's address and what the Lifestyle menu item points to.
 

@@ -131,6 +131,8 @@ STEPS = {
                       desc="Full timeline stories on the timeline page, as collapsed Details blocks"),
     "page-checks": dict(phase="2·content", script="7h_page_checks.py", args=["--apply"], wp=True,
                       desc="Add missing form placeholders and photos, list every form/map/widget spot"),
+    "video-cards": dict(phase="2·content", script="7m_video_cards.py", args=["--apply"], wp=True,
+        desc="Show the videos on named pages as the design's green cards"),
     "review-fixes": dict(phase="2·content", script="7k_review_fixes.py", args=["--apply"], wp=True,
                       desc="Apply the wording and video fixes from page reviews (review_fixes.json)"),
     "redirect-list": dict(phase="3·golive", script="7c_redirects.py", args=[], wp=False,
@@ -186,7 +188,7 @@ SEQUENCES = {
     # stubs runs twice: before the builds (addresses to fill) and after (file links need the PDF step).
     # links comes after everything that writes content.
     "content":["stubs", "combine", "rewrite-blogs", "qa-page", "rewrite-pages", "pdf", "price-pages", "stubs",
-               "timeline", "page-checks", "review-fixes", "links", "schema-carry", "redirect-list", "yoast-list", "enhance"],
+               "timeline", "page-checks", "review-fixes", "video-cards", "links", "schema-carry", "redirect-list", "yoast-list", "enhance"],
     "phase3": ["links", "redirect-list", "schema-carry"],
 
 }
