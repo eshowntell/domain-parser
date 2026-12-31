@@ -88,6 +88,9 @@ def load_maps():
         files[key(urlsplit(old).path)] = files[key(rec["target_path"])] = urlsplit(rec["media_url"]).path
     for old, rec in load_json(config.MEDIA_MAP_FILE, {}).items():
         files.setdefault(key(urlsplit(old).path), urlsplit(rec["url"]).path)
+    # old addresses no export knows about (broken or odd links), with the target a person chose
+    for old, new in load_json(os.path.join(config.BASE_DIR, "review_fixes.json"), {}).get("link_aliases", {}).items():
+        pages[key(old)] = wp_paths.clean(new)
     return pages, files
 
 

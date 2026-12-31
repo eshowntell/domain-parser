@@ -6,6 +6,10 @@
   ["Shelley Harris Director of Philanthropy", "Timm Dowling Director of Philanthropy"]
  ],
  "report": ["Shelley", "Shelly"],
+ "link_aliases": {
+  "/2024-centennial-celebration/stories": "/about-us/centennial/centennial-story",
+  "/wp-content/themes/franktobyjones2017/centennial-book": "/about-us/centennial/100-years-ftj"
+ },
  "pages": {
   "/about-us/centennial/100-years-philanthropy": {
    "replace_text": [["Shelley Harris at 253\\.756\\.6297 or Franchesca Thomas at 253\\.756\\.6327", "Timm Dowling at 253.756.6297"]]
